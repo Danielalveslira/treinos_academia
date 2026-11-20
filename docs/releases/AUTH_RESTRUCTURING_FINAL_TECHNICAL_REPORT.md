@@ -2,6 +2,21 @@
 
 ## Revisão do PR #153 em 20/11/2026
 
+**Gate P2 reaberto:** o teste de sessão restrita prova acesso negado no banco, REST e
+Storage, mas não prova que o GoTrue rejeita `PUT /auth/v1/user` com o token OTP de uma
+conta existente obtido por `signInWithOtp`. O cliente faz logout ao detectar
+`auth_recovery`, mas uma chamada direta não depende do cliente. A documentação do
+Supabase admite troca de senha em sessão recente e não oferece, na lista de hooks
+disponíveis, um hook específico para bloquear essa atualização por finalidade de JWT.
+Isso é um risco inferido, **não uma exploração reproduzida neste projeto**. O gate exige
+teste real e uma proteção comprovada; até lá, `auth_email_first_ready` deve continuar
+desligada e somente o cadastro convencional corrigido pode ser considerado para publicação.
+Há uma dependência adicional: a migration 03 exige o marcador de onboarding que o fluxo
+convencional P0 não grava. Assim, com P2 desligada, migrations 03-07 e o hook também
+ficam suspensos; publicar somente o frontend P0, em entrega separada e homologada, é a
+rota segura imediata. O roteiro anterior de ativação coordenada não é uma aprovação
+para publicar a branch inteira.
+
 O PR permanece aberto e bloqueado: `js` falha no smoke de publicidade
 (`scripts/ads-ux-browser-smoke.mjs`, clique interceptado por um diálogo na linha 302),
 `sql` falha na fixture de concorrência de fichas (`APP_ACCESS_DENIED` para usuário sintético

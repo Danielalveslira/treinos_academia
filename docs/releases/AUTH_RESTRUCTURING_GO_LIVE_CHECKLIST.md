@@ -1,5 +1,18 @@
 # Evolutus — checklist único de aprovação para publicar a reestruturação de autenticação
 
+> **Atualização de 20/11/2026:** a ativação de `auth_email_first_ready` está bloqueada.
+> A role restrita foi comprovada para PostgREST/Storage, mas o harness ainda não testou
+> `PUT /auth/v1/user` diretamente com o JWT OTP emitido por `signInWithOtp` para uma
+> conta existente. A UI encerra essa sessão; isso não impede uma chamada direta à API
+> do Auth. Antes de ativar A8, reproduzir esse cenário em GoTrue/staging e demonstrar
+> uma proteção server-side compatível com cadastro e recuperação. Se o Auth aceitar a
+> troca de senha, manter o cadastro convencional P0 e reprojetar P2. A documentação do
+> Supabase descreve troca de senha em sessão recente e não lista um hook de atualização
+> de senha; `secure_password_change` não deve ser presumido como proteção para uma
+> sessão OTP recém-criada.
+> Referências: [segurança de senhas](https://supabase.com/docs/guides/auth/password-security),
+> [hooks disponíveis](https://supabase.com/docs/guides/auth/auth-hooks).
+
 Este documento agrupa **tudo** que depende de uma ação sua (configuração remota, matrícula MFA e
 autorização de produção) numa única etapa, como pedido. Nenhuma mudança remota foi feita a partir
 daqui. Os valores remotos abaixo vêm da última leitura real autorizada (18/11/2026, projeto
@@ -20,7 +33,7 @@ nada mudou desde então.
 | A5 | hCaptcha | `enabled=true`, `provider=hcaptcha` | Manter; confirmar sitekey/secret de produção batem com `src/utils/authCaptcha.js`/Edge Functions | já atende | Trocar a chave sem atualizar os dois lados quebra verificação |
 | A6 | Rate limiting | Não alterado nesta tarefa | Conferir que os limites padrão do Supabase continuam ativos (não foram tocados) | Dashboard > Authentication > Rate Limits | — |
 | A7 | Custom Access Token Hook | Desligado remotamente | Ligar **somente na janela coordenada** (ver seção B), nunca antes das migrations 01-02 estarem aplicadas | Dashboard > Authentication > Hooks (Postgres), apontar para `private.auth_scope_access_token` | Ligar cedo demais quebra sessões já restritas sem o marcador |
-| A8 | `auth_email_first_ready` (flag privada, não é config do Supabase; não tem RPC pública de escrita -- só SQL direto, de propósito) | `false` no banco hospedado | Ligar só depois do hook e do cliente compatível publicados | `update private.auth_flow_control set email_first_ready = true where id;` via SQL direto autorizado (ex. SQL Editor do Dashboard com a `service_role`/owner do schema) | Ligar com cliente antigo em produção interrompe o cadastro convencional |
+| A8 | `auth_email_first_ready` (flag privada, não é config do Supabase; não tem RPC pública de escrita) | `false` no banco hospedado | **Manter desligada** até provar que OTP de conta existente não permite troca direta de senha pelo Auth fora do fluxo autorizado | SQL direto autorizado somente após novo gate técnico e revisão deste checklist | Ativar sem prova pode introduzir um caminho passwordless de alteração de senha em conta existente |
 | A9 | Redirect URLs | Inclui um preview antigo da Vercel (`treinosacademia-qr3k9uub8-...vercel.app`) | Remover a entrada obsoleta; manter `www.evolutus.com.br` e localhost de dev | Dashboard > Authentication > URL Configuration | Não é risco agudo (allowlist, não bypass); é limpeza operacional |
 | A10 | SMTP (Resend) | Configurado, remetente "Evolutus" | Conferir reputação/quota no painel do Resend antes do rollout (fora do alcance desta sessão) | Painel do Resend | Falha de entrega em massa durante o rollout |
 | A11 | `secure_password_change` | `false` | Avaliar ativar mais adiante (exige fluxo de reautenticação — não bloqueia este rollout) | Dashboard > Authentication > Policies | Não bloqueante |
@@ -62,12 +75,15 @@ Resumo executivo (detalhe completo e rollback já documentados em
    falha de CI `js` (`ads-ux-browser-smoke.mjs`), cuja correção real está misturada com UX de
    publicidade e não foi trazida para cá de propósito (ver seção D). Integrar a branch de
    publicidade resolve isso quando for conveniente; não é um bloqueio da autenticação.
-2. Aplicar migrations 01-02 (preparatórias, não mudam comportamento visível), publicar
-   `signup-password-sync` e as demais Edge Functions alteradas, templates de e-mail, e o frontend
-   compatível com a flag **ainda desligada**.
-3. Numa janela sem cadastros convencionais em andamento: aplicar migrations 03-07, ligar o Custom
-   Access Token Hook (A7), depois ligar `auth_email_first_ready` (A8).
-4. Só depois de B1-B3 completos para os dois superadmins: ligar `mfa_enforcement_ready`.
+2. Preparar uma entrega **P0 isolada** do cadastro convencional corrigido e homologar SMTP/OTP
+   em staging. As migrations 01-02 podem ser preparadas separadamente após revisão de
+   compatibilidade; a Edge `signup-password-sync` não deve ser usada enquanto A8 estiver desligada.
+3. **Suspender as migrations 03-07, A7 e A8 nesta publicação.** A migration 03 exige marcador de
+   onboarding que o cadastro convencional P0 não grava; aplicá-la com A8 desligada bloquearia
+   os novos cadastros. Para retomar P1/P2, fechar o teste direto de GoTrue, definir fluxo seguro
+   para conta existente e provar a transição do cadastro convencional antes da ativação.
+4. A ativação de `mfa_enforcement_ready` depende também da migration 07; além de B1-B3 para
+   ambos os superadmins, aguardar o gate P1/P2 acima.
 5. Rollback: desligar primeiro `auth_email_first_ready`; nunca remover isoladamente
    RLS/grants/marker/provas server-side (reabre acesso a sessões restritas); desligar
    `mfa_enforcement_ready` sem remover fatores se o bloqueio for só de MFA.
