@@ -93,8 +93,14 @@ export async function syncEmailFirstPassword(password) {
     body: { password },
   })
   if (error || data?.code !== 'PASSWORD_READY') {
-    const failure = new Error('PASSWORD_SYNC_FAILED')
-    failure.code = 'PASSWORD_SYNC_FAILED'
+    // functions-js exposes non-2xx JSON through FunctionsHttpError.context,
+    // while `data` is null. Only this specific server response is actionable.
+    const response = error?.context
+    const details = response?.status === 422 ? await response.json().catch(() => null) : data
+    const code =
+      details?.code === 'PASSWORD_REUSE_DENIED' ? 'PASSWORD_REUSE_DENIED' : 'PASSWORD_SYNC_FAILED'
+    const failure = new Error(code)
+    failure.code = code
     throw failure
   }
 }

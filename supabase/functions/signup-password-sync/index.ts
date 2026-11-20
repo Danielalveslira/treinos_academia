@@ -58,7 +58,9 @@ Deno.serve(async (request) => {
   } catch {
     return reply(400, 'INVALID_REQUEST')
   }
-  if (typeof payload?.password !== 'string' || payload.password.length < 8)
+  if (typeof payload?.password !== 'string'
+      || Array.from(payload.password).length < 15
+      || new TextEncoder().encode(payload.password).length > 72)
     return reply(400, 'INVALID_PASSWORD')
 
   try {
@@ -83,7 +85,15 @@ Deno.serve(async (request) => {
 
     if (!progress.passwordUpdated) {
       const update = await authRequest('user', 'PUT', token, { password: payload.password })
-      if (!update.ok) return reply(422, 'PASSWORD_NOT_ACCEPTED')
+      if (!update.ok) {
+        // A previous request may have changed the password before its progress
+        // write failed. Treating same_password as proof would also accept a
+        // pre-existing password known to the person who pre-registered the
+        // account. Require a different password and retry the whole step.
+        const failure = await update.json().catch(() => null)
+        if (failure?.code === 'same_password') return reply(422, 'PASSWORD_REUSE_DENIED')
+        return reply(422, 'PASSWORD_NOT_ACCEPTED')
+      }
       const recorded = await rpc('record_signup_password_progress', { ...identity, p_step: 'password_updated' })
       if (!recorded.ok) return reply(503, 'AUTH_STATE_UNAVAILABLE')
     }

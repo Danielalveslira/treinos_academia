@@ -1,5 +1,44 @@
 # Evolutus — relatório técnico final da autenticação
 
+## Revisão do PR #153 em 20/11/2026
+
+O PR permanece aberto e bloqueado: `js` falha no smoke de publicidade
+(`scripts/ads-ux-browser-smoke.mjs`, clique interceptado por um diálogo na linha 302),
+`sql` falha na fixture de concorrência de fichas (`APP_ACCESS_DENIED` para usuário sintético
+sem marcador de onboarding) e `finance-quality` apenas reflete os dois checks vermelhos.
+As correções das fixtures SQL e de outros testes de concorrência estão na árvore de trabalho
+local, ainda sem commit; não foram tratadas como resultado de CI verde. O PR também contém
+11 commits de publicidade anteriores à autenticação. Separar esse escopo requer preservar
+o trabalho da branch de publicidade e reconstruir o PR, sem descartar commits.
+
+Uma falha de retomada em `signup-password-sync` foi corrigida localmente: se o GoTrue
+aceitasse a senha, mas a prova no banco falhasse, repetir a senha resultava em
+`same_password` e o cliente mostrava um erro genérico. O servidor agora retorna
+`PASSWORD_REUSE_DENIED` somente nesse erro, sem registrar a prova nem promover a sessão;
+o cliente solicita outra senha. Aceitar `same_password` como prova não seria seguro para
+uma conta pendente criada por terceiro com senha conhecida. O teste de serviço cobre o
+erro HTTP estruturado e a rejeição de códigos desconhecidos. A Edge Function também
+passou a exigir os mesmos 15 caracteres e limite de 72 bytes da UI antes de consultar
+o Auth; um teste direto cobre a rejeição de senha curta. A suíte de integração real
+existente não executa essa Edge Function diretamente; isso segue como gate de homologação.
+
+Consulta somente leitura à CLI Supabase confirmou o projeto `evolutus` ativo e a história
+remota de migrations até `20261222000013`. As migrations de autenticação
+`20261223000001`–`00008` ainda não constam no remoto. Nenhuma configuração ou dado remoto
+foi alterado nesta revisão. Hook, flag de e-mail primeiro e enforcement MFA permanecem
+pendentes de publicação coordenada e autorização explícita.
+
+Verificações desta revisão: testes direcionados de autenticação **129/129**; teste direto
+novo da Edge **2/2**; `npm run test:functions` **26/26**; integridade de migrations
+**283/283**; lint dos arquivos alterados, build e budget aprovados. A primeira execução
+de `npm run validate:local` e uma repetição de `npm test` falharam somente no arquivo
+`src/utils/businessDate.test.js` quando este foi executado dentro da suíte inteira
+(321/322 arquivos passaram nas duas rodadas). O mesmo arquivo passou **18/18** isolado.
+A causa dessa diferença do runner ainda não foi determinada; o gate geral segue vermelho.
+Não foi executada nova rodada pgTAP: a stack Docker isolada não está instalada neste
+ambiente (somente a imagem PostgreSQL está presente). O check SQL remoto do PR continua
+vermelho até que a correção local da fixture seja integrada e reexecutada pelo CI.
+
 ## Segunda atualização de 19/11/2026
 
 Reexecutei a homologação visual de navegador real (`verify-register-email-first-browser.mjs`,

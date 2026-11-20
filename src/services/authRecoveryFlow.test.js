@@ -111,6 +111,26 @@ test('emailFirstSignupReady: falha de rede não ativa o novo fluxo', async () =>
   await assert.rejects(mod.emailFirstSignupReady(), /network/)
 })
 
+test('syncEmailFirstPassword: senha já usada exige outra senha sem marcar progresso', async () => {
+  globalThis.__invoke = () => Promise.resolve({
+    data: null,
+    error: { context: { status: 422, json: async () => ({ code: 'PASSWORD_REUSE_DENIED' }) } },
+  })
+  await assert.rejects(mod.syncEmailFirstPassword('nova senha longa'), {
+    code: 'PASSWORD_REUSE_DENIED',
+  })
+})
+
+test('syncEmailFirstPassword: resposta 422 desconhecida continua bloqueada', async () => {
+  globalThis.__invoke = () => Promise.resolve({
+    data: null,
+    error: { context: { status: 422, json: async () => ({ code: 'OUTRO_ERRO' }) } },
+  })
+  await assert.rejects(mod.syncEmailFirstPassword('nova senha longa'), {
+    code: 'PASSWORD_SYNC_FAILED',
+  })
+})
+
 test('registerUser: sessão inesperada é encerrada e não cria perfil', async () => {
   globalThis.__signOut = (...args) => {
     calls.push(['signOut', ...args])

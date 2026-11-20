@@ -590,6 +590,8 @@ export default function Register() {
         showFieldErrors({ [described.field]: described.message })
         setStep('form')
         setError('Corrija o campo indicado para concluir seu cadastro.')
+      } else if (err?.code === 'PASSWORD_REUSE_DENIED') {
+        setError('Esta senha já foi usada nesta conta. Escolha outra para continuar com segurança.')
       } else if (err?.code === 'PASSWORD_SYNC_FAILED') {
         setError('Não foi possível concluir a definição da senha com segurança. Tente novamente.')
       } else {
