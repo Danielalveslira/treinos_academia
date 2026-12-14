@@ -1,17 +1,26 @@
 # Evolutus — checklist único de aprovação para publicar a reestruturação de autenticação
 
-> **Atualização de 20/11/2026:** a ativação de `auth_email_first_ready` está bloqueada.
-> A role restrita foi comprovada para PostgREST/Storage, mas o harness ainda não testou
-> `PUT /auth/v1/user` diretamente com o JWT OTP emitido por `signInWithOtp` para uma
-> conta existente. A UI encerra essa sessão; isso não impede uma chamada direta à API
-> do Auth. Antes de ativar A8, reproduzir esse cenário em GoTrue/staging e demonstrar
-> uma proteção server-side compatível com cadastro e recuperação. Se o Auth aceitar a
-> troca de senha, manter o cadastro convencional P0 e reprojetar P2. A documentação do
-> Supabase descreve troca de senha em sessão recente e não lista um hook de atualização
-> de senha; `secure_password_change` não deve ser presumido como proteção para uma
-> sessão OTP recém-criada.
-> Referências: [segurança de senhas](https://supabase.com/docs/guides/auth/password-security),
-> [hooks disponíveis](https://supabase.com/docs/guides/auth/auth-hooks).
+> **Revisão de 14/12/2026:** o PR #153 pode ser integrado ao código de `main` após CI verde.
+> A integração do Git não autoriza aplicar as migrations de autenticação 03-07 nem ligar o
+> Custom Access Token Hook, `auth_email_first_ready` ou `mfa_enforcement_ready` no projeto
+> hospedado. Com A8 desligada, o cadastro convencional ainda não grava o marcador exigido pela
+> migration 03; aplicá-la agora bloquearia novos cadastros. A falha do smoke test de anúncios
+> descrita historicamente nas seções D/E foi corrigida nesta branch e passou no Chrome local.
+
+> **Atualização de 20/11/2026 (correção aplicada):** o cenário abaixo foi reproduzido de
+> verdade (não apenas inferido) contra GoTrue v2.197.0 real, com o hook de produção
+> instalado verbatim: `PUT /auth/v1/user` com o JWT OTP de `signInWithOtp` para uma conta
+> existente respondia 200, trocando a senha sem passar pelo cliente. Causa raiz: o GoTrue
+> nunca consultou o claim de role do hook em seus próprios endpoints -- isso só afeta o
+> PostgREST. **Corrigido na origem**: o cadastro com e-mail primeiro não chama mais
+> `signInWithOtp`; reaproveita o `signUp` convencional (que já recusa, sem sessão e sem
+> e-mail, qualquer conta existente confirmada), e a confirmação do código passou a exigir
+> `type: 'signup'`, que não resolve para contas já existentes. Detalhe completo, evidências
+> e testes em `AUTH_RESTRUCTURING_FINAL_TECHNICAL_REPORT.md`
+> ("Correção da vulnerabilidade de troca de senha via OTP de e-mail primeiro — 20/11/2026").
+> **A8 continua desligada** -- esta correção remove o obstáculo de segurança específico que
+> reabriu o gate, mas não substitui os demais itens pendentes abaixo (SMTP/política de senha
+> remota em B/C, matrícula MFA dos superadmins, homologação visual em staging).
 
 Este documento agrupa **tudo** que depende de uma ação sua (configuração remota, matrícula MFA e
 autorização de produção) numa única etapa, como pedido. Nenhuma mudança remota foi feita a partir
@@ -33,7 +42,7 @@ nada mudou desde então.
 | A5 | hCaptcha | `enabled=true`, `provider=hcaptcha` | Manter; confirmar sitekey/secret de produção batem com `src/utils/authCaptcha.js`/Edge Functions | já atende | Trocar a chave sem atualizar os dois lados quebra verificação |
 | A6 | Rate limiting | Não alterado nesta tarefa | Conferir que os limites padrão do Supabase continuam ativos (não foram tocados) | Dashboard > Authentication > Rate Limits | — |
 | A7 | Custom Access Token Hook | Desligado remotamente | Ligar **somente na janela coordenada** (ver seção B), nunca antes das migrations 01-02 estarem aplicadas | Dashboard > Authentication > Hooks (Postgres), apontar para `private.auth_scope_access_token` | Ligar cedo demais quebra sessões já restritas sem o marcador |
-| A8 | `auth_email_first_ready` (flag privada, não é config do Supabase; não tem RPC pública de escrita) | `false` no banco hospedado | **Manter desligada** até provar que OTP de conta existente não permite troca direta de senha pelo Auth fora do fluxo autorizado | SQL direto autorizado somente após novo gate técnico e revisão deste checklist | Ativar sem prova pode introduzir um caminho passwordless de alteração de senha em conta existente |
+| A8 | `auth_email_first_ready` (flag privada, não é config do Supabase; não tem RPC pública de escrita) | `false` no banco hospedado | **Manter desligada.** A vulnerabilidade de troca de senha via `signInWithOtp` foi corrigida na origem (20/11/2026, ver relatório técnico) -- isso já não bloqueia mais a flag por si só, mas os demais itens pendentes (B, SMTP/política de senha, homologação em staging) continuam exigindo autorização antes de ligar | SQL direto autorizado somente após os itens B e C abaixo e revisão deste checklist | Ativar antes de B/C continua expondo os outros bloqueios operacionais já documentados (não o bug corrigido) |
 | A9 | Redirect URLs | Inclui um preview antigo da Vercel (`treinosacademia-qr3k9uub8-...vercel.app`) | Remover a entrada obsoleta; manter `www.evolutus.com.br` e localhost de dev | Dashboard > Authentication > URL Configuration | Não é risco agudo (allowlist, não bypass); é limpeza operacional |
 | A10 | SMTP (Resend) | Configurado, remetente "Evolutus" | Conferir reputação/quota no painel do Resend antes do rollout (fora do alcance desta sessão) | Painel do Resend | Falha de entrega em massa durante o rollout |
 | A11 | `secure_password_change` | `false` | Avaliar ativar mais adiante (exige fluxo de reautenticação — não bloqueia este rollout) | Dashboard > Authentication > Policies | Não bloqueante |
@@ -73,8 +82,9 @@ Resumo executivo (detalhe completo e rollback já documentados em
    falhas pgTAP pré-existentes que ela resolve já foram incorporadas isoladamente aqui (migrations
    `20261222000014`/`20261222000017`, ver seção D). O que resta pendente nessa branch irmã é só a
    falha de CI `js` (`ads-ux-browser-smoke.mjs`), cuja correção real está misturada com UX de
-   publicidade e não foi trazida para cá de propósito (ver seção D). Integrar a branch de
-   publicidade resolve isso quando for conveniente; não é um bloqueio da autenticação.
+   publicidade e não foi trazida para cá de propósito (ver seção D). O smoke test de anúncios
+   desta branch foi atualizado em 14/12 e passou localmente; integrar a branch de publicidade
+   continua sendo uma decisão de produto separada.
 2. Preparar uma entrega **P0 isolada** do cadastro convencional corrigido e homologar SMTP/OTP
    em staging. As migrations 01-02 podem ser preparadas separadamente após revisão de
    compatibilidade; a Edge `signup-password-sync` não deve ser usada enquanto A8 estiver desligada.
@@ -173,6 +183,10 @@ não está pronto. Isso já está refletido na migration 03's dependência docum
   teste descartáveis).
 
 ## E. Correções do PR #153 pós-commit `d93a7cf`
+
+> O relato abaixo registra o diagnóstico anterior. Em 14/12/2026, o smoke test foi alinhado
+> ao assistente de três etapas e à tela de gerenciamento atual, passou no Chrome local e expôs
+> um bug de atualização do anúncio selecionado, corrigido em `AdvertisingCentral.jsx`.
 
 **Deadlock real em `public.finish_push_batch(text,jsonb)`**, identificado pelo teste de
 concorrência real `supabase/functions/process-push-outbox/concurrency.test.js` (6 workers reais

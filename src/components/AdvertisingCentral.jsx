@@ -23,6 +23,19 @@ const PRIMARY_FILTERS = [
 const COMPLEMENTARY_FILTERS = Object.keys(STATUS_LABELS).filter(
   (key) => !PRIMARY_FILTERS.some((item) => item.value === key)
 )
+const CAMPAIGN_PAGE_SIZE = 20
+
+async function findCampaign(accountId, adId) {
+  let after = null
+  while (true) {
+    const page = await getAdvertisingCampaigns(accountId, after)
+    const found = page.find((row) => row.ad_id === adId)
+    if (found || page.length < CAMPAIGN_PAGE_SIZE) return found || null
+    const nextAfter = page.at(-1).ad_id
+    if (nextAfter === after) return null
+    after = nextAfter
+  }
+}
 
 export default function AdvertisingCentral({ accountId, accountName }) {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -60,12 +73,10 @@ export default function AdvertisingCentral({ accountId, accountName }) {
     }
     let live = true
     setManagedError('')
-    // Até 100 rascunhos por conta (ver AD_DRAFT_LIMIT): uma leitura completa e sem filtro
-    // é sempre barata, e garante achar o anúncio mesmo que um filtro de status esteja ativo.
-    getAdvertisingCampaigns(accountId)
-      .then((all) => {
+    // A RPC pagina em blocos de 20. O link direto pode apontar para uma página posterior.
+    findCampaign(accountId, managingId)
+      .then((found) => {
         if (!live) return
-        const found = all.find((row) => row.ad_id === managingId)
         setManagedCampaign(found || null)
         if (!found) setManagedError('Anúncio não encontrado ou sem acesso.')
       })
@@ -79,13 +90,21 @@ export default function AdvertisingCentral({ accountId, accountName }) {
     try {
       const current = await getAdvertisingCampaigns(accountId, null, statusFilter)
       setRows(current)
+      let refreshedManaged = null
+      if (managingId) {
+        refreshedManaged = current.find((row) => row.ad_id === managingId)
+        if (!refreshedManaged) refreshedManaged = await findCampaign(accountId, managingId)
+        if (refreshedManaged) setManagedCampaign(refreshedManaged)
+      }
       setError('')
-      return current
+      return refreshedManaged && !current.includes(refreshedManaged)
+        ? [...current, refreshedManaged]
+        : current
     } catch (e) {
       setError(commercialError(e))
       throw e
     }
-  }, [accountId, statusFilter])
+  }, [accountId, statusFilter, managingId])
 
   useEffect(() => {
     let live = true

@@ -7,7 +7,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { randomUUID } from 'node:crypto'
 const container = process.env.PG_TEST_CONTAINER || 'supabase_db_treinos_academia'
-if (!['supabase_db_treinos_academia'].includes(container)) throw Error('DISPOSABLE_DATABASE_REQUIRED')
+if (!['hdb', 'supabase_db_treinos_academia'].includes(container)) throw Error('DISPOSABLE_DATABASE_REQUIRED')
 const info = JSON.parse(execFileSync('docker', ['inspect', container], { encoding: 'utf8' }))[0]
 assert.match(info.Config.Image, /supabase\/postgres:/)
 const execute = promisify(execFile)
@@ -31,7 +31,8 @@ await sql(`insert into auth.users(id,aud,role,email,encrypted_password,email_con
 (${quote(userB)},'authenticated','authenticated',${quote(userB + '@example.invalid')},'x',now(),'{}','{}',now(),now());
 update public.users u set legal_acceptance_version = p.version, legal_acceptance_digest = p.digest, legal_acceptance_accepted_at = now()
   from public.legal_policy p where p.id and p.published and u.id in (${quote(userA)},${quote(userB)});
-insert into auth.sessions(id,user_id,created_at,updated_at) values(${quote(sessionA)},${quote(userA)},now(),now()),(${quote(sessionB)},${quote(userB)},now(),now());`)
+insert into auth.sessions(id,user_id,created_at,updated_at) values(${quote(sessionA)},${quote(userA)},now(),now()),(${quote(sessionB)},${quote(userB)},now(),now());
+insert into private.auth_onboarding_completed(user_id,completed_at,source) values(${quote(userA)},now(),'legacy'),(${quote(userB)},now(),'legacy');`)
 
 // ---- Cenário 1: N conexões concorrentes do MESMO usuário disputando o benefício gratuito ----
 // pgTAP (uma transação só) não prova isto -- precisa de conexões/commits de verdade disputando

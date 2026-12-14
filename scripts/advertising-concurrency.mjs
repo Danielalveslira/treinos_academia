@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { SYNTHETIC_COMMERCIAL_TERMS_SQL, confirmWithTermsSql } from './lib/commercial-terms-fixture.mjs'
 const container = process.env.PG_TEST_CONTAINER || 'supabase_db_treinos_academia'
-if (!['supabase_db_treinos_academia', 'evolutus_price_phase1_db', 'evolutus_integrated_db', 'evolutus_release_ci_db'].includes(container))
+if (!['hdb', 'supabase_db_treinos_academia', 'evolutus_price_phase1_db', 'evolutus_integrated_db', 'evolutus_release_ci_db'].includes(container))
   throw Error('DISPOSABLE_DATABASE_REQUIRED')
 const info = JSON.parse(execFileSync('docker', ['inspect', container], { encoding: 'utf8' }))[0]
 verifyLocalPostgresImage(info)
@@ -54,7 +54,7 @@ for (const user of [admin, buyer, other])
   await sql(
     `insert into auth.users(id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)values(${q(user)},'authenticated','authenticated',${q(user + '@example.invalid')},'x',now(),'{}','{}',now(),now());insert into auth.sessions(id,user_id,created_at,updated_at)values(${q(sessions.get(user))},${q(user)},now(),now())`
   )
-await sql(`update public.users set usage_profile='professional',legal_acceptance_version=(select version from public.legal_policy where id),legal_acceptance_digest=(select digest from public.legal_policy where id) where id in(${q(admin)},${q(buyer)},${q(other)});update public.users set role='superadmin' where id=${q(admin)};insert into public.commercial_offerings(code,name,description,integration_ready)values(${q(code)},'Synthetic advertising concurrency','Isolated interval inventory test',true);
+await sql(`update public.users set usage_profile='professional',legal_acceptance_version=(select version from public.legal_policy where id),legal_acceptance_digest=(select digest from public.legal_policy where id) where id in(${q(admin)},${q(buyer)},${q(other)});update public.users set role='superadmin' where id=${q(admin)};insert into private.auth_onboarding_completed(user_id,completed_at,source)values(${q(admin)},now(),'legacy'),(${q(buyer)},now(),'legacy'),(${q(other)},now(),'legacy');insert into public.commercial_offerings(code,name,description,integration_ready)values(${q(code)},'Synthetic advertising concurrency','Isolated interval inventory test',true);
 insert into public.advertising_placements(code,name,description,surface,content_type,offering_code,sales_enabled,delivery_enabled,capacity)values(${q(p1)},'Synthetic slot A','Synthetic slot A only','home','banner',${q(code)},true,true,1),(${q(p2)},'Synthetic slot B','Synthetic slot B only','home','banner',${q(code)},true,true,1);`)
 await asUser(
   admin,
@@ -165,7 +165,7 @@ const poor = randomUUID(),
   poorSession = randomUUID()
 sessions.set(poor, poorSession)
 await sql(
-  `insert into auth.users(id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)values(${q(poor)},'authenticated','authenticated',${q(poor + '@example.invalid')},'x',now(),'{}','{}',now(),now());insert into auth.sessions(id,user_id,created_at,updated_at)values(${q(poorSession)},${q(poor)},now(),now());update public.users set usage_profile='professional',legal_acceptance_version=(select version from public.legal_policy where id),legal_acceptance_digest=(select digest from public.legal_policy where id) where id=${q(poor)};select public._wallet_credit_cash(${q(poor)},7);select public._ledger_record(${q(poor)},'synthetic-balance-seed','cash','credit',7,'synthetic','fixture',${q(code)});`
+  `insert into auth.users(id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)values(${q(poor)},'authenticated','authenticated',${q(poor + '@example.invalid')},'x',now(),'{}','{}',now(),now());insert into auth.sessions(id,user_id,created_at,updated_at)values(${q(poorSession)},${q(poor)},now(),now());update public.users set usage_profile='professional',legal_acceptance_version=(select version from public.legal_policy where id),legal_acceptance_digest=(select digest from public.legal_policy where id) where id=${q(poor)};insert into private.auth_onboarding_completed(user_id,completed_at,source)values(${q(poor)},now(),'legacy');select public._wallet_credit_cash(${q(poor)},7);select public._ledger_record(${q(poor)},'synthetic-balance-seed','cash','credit',7,'synthetic','fixture',${q(code)});`
 )
 const extra = [
   code + '_balance',

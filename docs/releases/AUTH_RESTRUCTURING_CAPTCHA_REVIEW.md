@@ -9,7 +9,7 @@ Lida diretamente no SDK instalado (`node_modules/@supabase/auth-js/dist/module/l
 | Operação | Método do SDK | `captchaToken` |
 | --- | --- | --- |
 | Cadastro | `signUp` | suportado |
-| Cadastro e-mail primeiro | `signInWithOtp` | suportado |
+| Cadastro e-mail primeiro | `signInWithOtp` (até 20/11/2026; trocado por `signUp` -- ver `AUTH_RESTRUCTURING_FINAL_TECHNICAL_REPORT.md`) | suportado nos dois métodos |
 | Login | `signInWithPassword` | suportado |
 | Reenvio de código | `resend` | suportado |
 | Recuperação de senha (solicitação) | `resetPasswordForEmail` | suportado |

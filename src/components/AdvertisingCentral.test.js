@@ -146,6 +146,22 @@ test('carrega sem filtro (p_status null) e mostra o resumo real', async () => {
   page.unmount()
 })
 
+test('link direto encontra anúncio após a primeira página de 20 resultados', async () => {
+  const all = Array.from({ length: 40 }, (_, i) => ad(`ad-${String(40 - i).padStart(2, '0')}`, `Campanha ${40 - i}`))
+  const cursors = []
+  globalThis.__acGetCampaigns = (_accountId, after) => {
+    cursors.push(after)
+    return Promise.resolve(all.filter((row) => !after || row.ad_id < after).slice(0, 20))
+  }
+  globalThis.__acGetSummary = () => Promise.resolve({ total: 40, live: 0, submitted: 0 })
+
+  const page = mount({ accountId: 'acc-40', accountName: 'Marca' }, '/meus-anuncios?adId=ad-01')
+  await tick()
+  assert.match(page.text(), /Gerenciando Campanha 1/)
+  assert.ok(cursors.includes('ad-21'))
+  page.unmount()
+})
+
 test('clicar em um filtro primário refaz a busca com p_status e substitui a lista (nunca recorta no cliente)', async () => {
   const calls = []
   globalThis.__acGetCampaigns = (accountId, after, status) => {

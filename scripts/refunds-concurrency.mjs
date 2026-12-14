@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { verifyLocalPostgresImage } from './homolog/finance/images.mjs'
 const container = process.env.PG_TEST_CONTAINER || 'evolutus_refunds_db'
 if (
-  !['evolutus_refunds_db', 'supabase_db_treinos_academia', 'evolutus_integrated_db'].includes(
+  !['hdb', 'evolutus_refunds_db', 'supabase_db_treinos_academia', 'evolutus_integrated_db'].includes(
     container
   )
 )
@@ -61,7 +61,7 @@ const results = []
 try {
   for (const uid of [buyer, admin])
     await sql(
-      `insert into auth.users(id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at) values(${q(uid)},'authenticated','authenticated',${q(uid + '@example.invalid')},'x',now(),'{}','{}',now(),now());insert into auth.sessions(id,user_id,created_at,updated_at) values(${q(sessions.get(uid))},${q(uid)},now(),now());update public.users set legal_acceptance_version=(select version from public.legal_policy where id),legal_acceptance_digest=(select digest from public.legal_policy where id),legal_acceptance_accepted_at=now() where id=${q(uid)}`
+      `insert into auth.users(id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at) values(${q(uid)},'authenticated','authenticated',${q(uid + '@example.invalid')},'x',now(),'{}','{}',now(),now());insert into auth.sessions(id,user_id,created_at,updated_at) values(${q(sessions.get(uid))},${q(uid)},now(),now());update public.users set legal_acceptance_version=(select version from public.legal_policy where id),legal_acceptance_digest=(select digest from public.legal_policy where id),legal_acceptance_accepted_at=now() where id=${q(uid)};insert into private.auth_onboarding_completed(user_id,completed_at,source) values(${q(uid)},now(),'legacy')`
     )
   await sql(
     `update public.users set role='superadmin' where id=${q(admin)};update private.refund_settings set financial_requests_enabled=true where id`

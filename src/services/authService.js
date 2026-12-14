@@ -49,20 +49,56 @@ export async function emailFirstSignupReady() {
   return data === true
 }
 
+// Gerada só para satisfazer o signUp (GoTrue exige senha mesmo quando a UI pede o e-mail
+// primeiro); nunca é mostrada, logada ou reaproveitada -- a pessoa define a senha real depois
+// de confirmar o código, via syncEmailFirstPassword/signup-password-sync, que já substitui
+// qualquer senha anterior (inclusive esta) sem depender de conhecê-la.
+function randomThrowawaySignupPassword() {
+  const bytes = new Uint8Array(32)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+// CAUSA RAIZ (ver docs/releases/AUTH_RESTRUCTURING_FINAL_TECHNICAL_REPORT.md): o GoTrue não
+// consulta o claim de role do Custom Access Token Hook em seus próprios endpoints (PUT
+// /auth/v1/user, por exemplo) -- esse claim só é lido pelo PostgREST. A versão anterior usava
+// signInWithOtp (shouldCreateUser:true), que para um e-mail de conta EXISTENTE e já confirmada
+// autentica normalmente (é um login passwordless legítimo) e devolve uma sessão plenamente
+// capaz de chamar updateUser({password}) direto na API, sem depender do cliente -- provado em
+// ambiente real (GoTrue v2.197.0 + hook de produção): PUT /user respondeu 200 para essa sessão,
+// a senha antiga parou de autenticar (400) e a nova passou a autenticar (200). O cliente já
+// fazia logout imediato ao detectar essa sessão, mas isso não impede uma chamada direta à API
+// com o mesmo token. Comparado lado a lado, o OTP de recuperação legítima (type=recovery) e o
+// OTP de login nessa conta existente (type=email/magiclink) produzem o MESMO amr ({method:
+// "otp"}) e o MESMO role (auth_recovery) -- o hook não tem como distingui-los, então nenhuma
+// regra no hook poderia bloquear um sem bloquear o outro.
+//
+// Correção: nunca mais chamar signInWithOtp aqui. Reaproveita o signUp convencional (idêntico
+// ao registerUser do fluxo legado, já testado contra conta nova/existente/confirmada/pendente):
+// para um e-mail novo, cria a conta e envia o código de cadastro; para um e-mail já existente E
+// confirmado, o GoTrue responde com um objeto ofuscado sem sessão e sem enviar e-mail algum
+// (documentado e reproduzido neste projeto) -- nunca autentica a conta existente. A pessoa que
+// já tem conta não recebe nada deste pedido; a tela de confirmação já traz, sempre visível,
+// "Já tem uma conta? Entre ou recupere sua senha", que é como ela segue adiante.
 export async function requestEmailFirstSignup(email, captchaToken) {
-  const options = captchaOptions(captchaToken)
-  try {
-    const { error } = await supabase.auth.signInWithOtp({
-      email,
-      options: { shouldCreateUser: true, ...(options || {}) },
-    })
-    if (isNetworkError(error)) return 'request_uncertain'
-    if (error) throw error
-    return 'verification_required'
-  } catch (failure) {
-    if (isNetworkError(failure)) return 'request_uncertain'
-    throw failure
-  }
+  const result = await registerUser(email, randomThrowawaySignupPassword(), captchaToken)
+  return result.outcome
+}
+
+export async function confirmEmailFirstOtp(email, token) {
+  const { data, error } = await supabase.auth.verifyOtp({ email, token, type: 'signup' })
+  if (error) throw error
+  const role = roleFromAccessToken(data?.session?.access_token || '')
+  if (role === 'auth_signup' && data?.user?.id) return { outcome: 'signup', uid: data.user.id }
+  // Defesa em profundidade: um código type=signup só deveria produzir role auth_signup (só
+  // existe um OTP de cadastro válido para uma conta nova ou pendente, nunca para uma conta já
+  // confirmada e completa). Se o hook algum dia classificar diferente, nunca usamos esta sessão
+  // -- nem complete_user_onboarding nem signup-password-sync aceitariam outra role de qualquer
+  // forma, mas o cliente também nunca deve tentar.
+  await logoutUser()
+  const failure = new Error('AUTH_SCOPE_UNAVAILABLE')
+  failure.code = 'AUTH_SCOPE_UNAVAILABLE'
+  throw failure
 }
 
 function roleFromAccessToken(token) {
@@ -72,20 +108,6 @@ function roleFromAccessToken(token) {
   } catch {
     return null
   }
-}
-
-export async function confirmEmailFirstOtp(email, token) {
-  const { data, error } = await supabase.auth.verifyOtp({ email, token, type: 'email' })
-  if (error) throw error
-  const role = roleFromAccessToken(data?.session?.access_token || '')
-  if (role === 'auth_signup' && data?.user?.id) return { outcome: 'signup', uid: data.user.id }
-  // A mesma API de OTP pode autenticar uma conta existente. Nunca usamos esta
-  // sessão de recuperação como autorização para alterar o cadastro da conta.
-  await logoutUser()
-  if (role === 'auth_recovery') return { outcome: 'existing_account' }
-  const failure = new Error('AUTH_SCOPE_UNAVAILABLE')
-  failure.code = 'AUTH_SCOPE_UNAVAILABLE'
-  throw failure
 }
 
 export async function syncEmailFirstPassword(password) {

@@ -190,6 +190,80 @@ test('registerUser: signUp ofuscado (e-mail já confirmado, hospedado) também d
   assert.deepEqual(result, { user: null, hasSession: false, outcome: 'verification_required' })
 })
 
+function fakeAccessToken(claims) {
+  return `header.${btoa(JSON.stringify(claims))}.sig`
+}
+
+// requestEmailFirstSignup/confirmEmailFirstOtp: ver a nota de causa raiz em authService.js.
+// Nunca mais devem chamar signInWithOtp/verifyOtp(type:'email') -- é exatamente essa chamada
+// que, contra uma conta existente já confirmada, devolvia uma sessão plenamente capaz de
+// chamar PUT /auth/v1/user direto na API (comprovado em GoTrue real, documentado em
+// docs/releases/AUTH_RESTRUCTURING_FINAL_TECHNICAL_REPORT.md). O fluxo correto reaproveita
+// signUp (idêntico ao cadastro convencional) e só confirma com type=signup.
+test('requestEmailFirstSignup: usa signUp (nunca signInWithOtp) com uma senha descartável válida', async () => {
+  globalThis.__signInWithOtp = () => {
+    throw new Error('signInWithOtp nunca deveria ser chamado pelo cadastro com e-mail primeiro')
+  }
+  globalThis.__signUp = (args) => {
+    calls.push(args)
+    return Promise.resolve({ data: { user: { id: 'u1', email: 'a@a.com' }, session: null }, error: null })
+  }
+  const outcome = await mod.requestEmailFirstSignup('a@a.com', null)
+  assert.equal(outcome, 'verification_required')
+  const [{ email, password }] = calls
+  assert.equal(email, 'a@a.com')
+  assert.equal(typeof password, 'string')
+  assert.ok(password.length >= 15, 'senha descartável atende a política local de 15+ caracteres')
+  assert.ok(/[0-9]/.test(password) && /[a-f]/.test(password), 'contém letras e dígitos (política remota atual)')
+})
+
+test('requestEmailFirstSignup: conta existente já confirmada não recebe sessão nem e-mail (mesmo caminho do cadastro convencional)', async () => {
+  globalThis.__signInWithOtp = () => {
+    throw new Error('signInWithOtp nunca deveria ser chamado')
+  }
+  // Resposta ofuscada real documentada no teste de registerUser acima.
+  globalThis.__signUp = () =>
+    Promise.resolve({
+      data: { user: { id: 'u-obfuscated', email: 'existing@a.com', identities: [] }, session: null },
+      error: null,
+    })
+  const outcome = await mod.requestEmailFirstSignup('existing@a.com', null)
+  assert.equal(outcome, 'verification_required')
+})
+
+test('confirmEmailFirstOtp: confirma com type=signup e devolve a sessão de cadastro', async () => {
+  globalThis.__verifyOtp = (args) => {
+    calls.push(args)
+    return Promise.resolve({
+      data: {
+        user: { id: 'u1' },
+        session: { access_token: fakeAccessToken({ role: 'auth_signup', sub: 'u1' }) },
+      },
+      error: null,
+    })
+  }
+  const result = await mod.confirmEmailFirstOtp('a@a.com', '123456')
+  assert.deepEqual(result, { outcome: 'signup', uid: 'u1' })
+  assert.deepEqual(calls.at(-1), { email: 'a@a.com', token: '123456', type: 'signup' })
+})
+
+test('confirmEmailFirstOtp: role inesperada (defesa em profundidade) nunca é aproveitada -- encerra a sessão e falha fechado', async () => {
+  globalThis.__verifyOtp = () =>
+    Promise.resolve({
+      data: {
+        user: { id: 'u1' },
+        session: { access_token: fakeAccessToken({ role: 'auth_recovery', sub: 'u1' }) },
+      },
+      error: null,
+    })
+  globalThis.__signOut = (...args) => {
+    calls.push(['signOut', ...args])
+    return Promise.resolve({ error: null })
+  }
+  await assert.rejects(mod.confirmEmailFirstOtp('a@a.com', '123456'), { code: 'AUTH_SCOPE_UNAVAILABLE' })
+  assert.deepEqual(calls.at(-1), ['signOut', { scope: 'local' }])
+})
+
 test('registerUser: erro explícito de e-mail existente tem o mesmo resultado sem sessão', async () => {
   const error = new Error('email_exists')
   error.code = 'email_exists'

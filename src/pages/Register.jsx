@@ -455,6 +455,10 @@ export default function Register() {
         trackAuthEvent('signup_requested', { flow: emailFirstReady ? 'email_first' : 'legacy' })
         if (emailFirstReady) {
           const outcome = await requestEmailFirstSignup(email.trim(), captchaToken)
+          if (outcome === 'unexpected_session') {
+            setStep('unavailable')
+            return
+          }
           if (outcome === 'verification_required') trackAuthEvent('verification_required', { flow: 'email_first' })
           setSignupOutcome(outcome)
           setStep('confirm')
@@ -521,10 +525,6 @@ export default function Register() {
       if (emailFirstReady) {
         const result = await confirmEmailFirstOtp(email.trim(), otpCode.trim())
         trackAuthEvent('otp_verified', { flow: 'email_first' })
-        if (result.outcome === 'existing_account') {
-          setStep('existing')
-          return
-        }
         setCreatedAccount(result.uid)
         setStep('password')
         return
@@ -610,10 +610,15 @@ export default function Register() {
     setConfirmError('')
     setResent(false)
     try {
-      if (emailFirstReady)
-        await requestEmailFirstSignup(email.trim(), takeCaptchaToken(captcha))
-      else
+      if (emailFirstReady) {
+        const outcome = await requestEmailFirstSignup(email.trim(), takeCaptchaToken(captcha))
+        if (outcome === 'unexpected_session') {
+          setStep('unavailable')
+          return
+        }
+      } else {
         await sendVerificationEmail(email.trim(), takeCaptchaToken(captcha))
+      }
       if (mounted.current) {
         setResent(true)
         setCooldown(RESEND_COOLDOWN_S)
@@ -643,21 +648,6 @@ export default function Register() {
         description="Não foi possível continuar com segurança. Tente novamente mais tarde."
         footer={<Link as={RouterLink} to="/login">Voltar para entrar</Link>}
       />
-    )
-  }
-
-  if (step === 'existing') {
-    return (
-      <AuthLayout
-        variant="signup"
-        title="Continue com seu e-mail"
-        description="Para continuar, entre com sua senha ou use a recuperação de acesso."
-      >
-        <Stack gap="normal">
-          <Button as={RouterLink} to="/login" variant="primary" size="large" block>Entrar</Button>
-          <Link as={RouterLink} to="/esqueci-senha" state={{ email }}>Recuperar senha</Link>
-        </Stack>
-      </AuthLayout>
     )
   }
 

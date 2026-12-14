@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import { SYNTHETIC_COMMERCIAL_TERMS_SQL, acceptCashQuoteTermsSql } from './lib/commercial-terms-fixture.mjs'
 const container = process.env.PG_TEST_CONTAINER || 'supabase_db_treinos_academia'
-if (!['supabase_db_treinos_academia', 'evolutus_commercial_phase0_20261027'].includes(container)) throw Error('DISPOSABLE_DATABASE_REQUIRED')
+if (!['hdb', 'supabase_db_treinos_academia', 'evolutus_commercial_phase0_20261027'].includes(container)) throw Error('DISPOSABLE_DATABASE_REQUIRED')
 const info = JSON.parse(execFileSync('docker', ['inspect', container], { encoding: 'utf8' }))[0]
 assert.match(info.Config.Image, /supabase\/postgres:/)
 const execute = promisify(execFile)
@@ -29,7 +29,8 @@ await sql(`insert into auth.users(id,aud,role,email,encrypted_password,email_con
 (${quote(admin)},'authenticated','authenticated',${quote(admin+'@example.invalid')},'x',now(),'{}','{}',now(),now()),
 (${quote(buyer)},'authenticated','authenticated',${quote(buyer+'@example.invalid')},'x',now(),'{}','{}',now(),now());
 update public.users set role='superadmin' where id=${quote(admin)};
-insert into auth.sessions(id,user_id,created_at,updated_at) values(${quote(adminSession)},${quote(admin)},now(),now()),(${quote(buyerSession)},${quote(buyer)},now(),now());`)
+insert into auth.sessions(id,user_id,created_at,updated_at) values(${quote(adminSession)},${quote(admin)},now(),now()),(${quote(buyerSession)},${quote(buyer)},now(),now());
+insert into private.auth_onboarding_completed(user_id,completed_at,source) values(${quote(admin)},now(),'legacy'),(${quote(buyer)},now(),'legacy');`)
 const moneySnapshot = () => sql(`select jsonb_build_object('purchases',(select count(*) from public.cash_purchases),'ledger',(select count(*) from public.economy_transactions),'cash',(select coalesce(sum(cash_balance),0) from public.wallets))`)
 const before = await moneySnapshot()
 await sql(publish(10, state.revision, randomUUID()))

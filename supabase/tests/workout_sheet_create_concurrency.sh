@@ -23,6 +23,11 @@ N=${N:-12}
   on conflict do nothing"
 "${PSQL[@]}" -c "update public.users u set legal_acceptance_version=p.version, legal_acceptance_digest=p.digest
   from public.legal_policy p where p.id and u.id='$UID_TEST'"
+# has_app_access()/is_full_login_session() (20261223000003) now also require a completed-
+# onboarding marker; a user created here, after migrations already applied, never gets the
+# one-time legacy backfill (it only covers rows that existed at migration time). Record the
+# same marker the backfill records for a pre-existing account.
+"${PSQL[@]}" -c "insert into private.auth_onboarding_completed(user_id, completed_at, source) values ('$UID_TEST', now(), 'legacy') on conflict do nothing"
 trap '"${PSQL[@]}" -c "delete from auth.users where id = '"'"'$UID_TEST'"'"'" >/dev/null' EXIT
 "${PSQL[@]}" -c "delete from public.workout_sheets where user_id='$UID_TEST'"
 
@@ -31,7 +36,7 @@ for i in $(seq 1 "$N"); do
   (
     "${PSQL[@]}" -c "
       select set_config('request.jwt.claim.sub','$UID_TEST',false);
-      select set_config('request.jwt.claims','{\"sub\":\"$UID_TEST\",\"role\":\"authenticated\",\"session_id\":\"$SESSION_ID\"}',false);
+      select set_config('request.jwt.claims','{\"sub\":\"$UID_TEST\",\"role\":\"authenticated\",\"session_id\":\"$SESSION_ID\",\"amr\":[{\"method\":\"password\"}]}',false);
       insert into auth.sessions(id,user_id,created_at,updated_at) values('$SESSION_ID','$UID_TEST',now(),now()) on conflict(id) do nothing;
       set role authenticated;
       select public.create_workout_sheet('$REQUEST_ID','Treino Concorrente $i',null,'','{}','[]');
@@ -79,7 +84,7 @@ sleep 0.5
 START=$(date +%s)
 "${PSQL[@]}" -c "
   select set_config('request.jwt.claim.sub','$UID_TEST',false);
-  select set_config('request.jwt.claims','{\"sub\":\"$UID_TEST\",\"role\":\"authenticated\",\"session_id\":\"$SESSION_ID\"}',false);
+  select set_config('request.jwt.claims','{\"sub\":\"$UID_TEST\",\"role\":\"authenticated\",\"session_id\":\"$SESSION_ID\",\"amr\":[{\"method\":\"password\"}]}',false);
   set role authenticated;
   select public.create_workout_sheet('$HOLD_REQUEST','Nome B',null,'','{}','[]');
 " >/dev/null

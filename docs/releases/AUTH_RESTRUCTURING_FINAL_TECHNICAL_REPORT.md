@@ -1,5 +1,191 @@
 # Evolutus — relatório técnico final da autenticação
 
+## Revisão do PR #153 — 14/12/2026
+
+As falhas `js` e `sql` da última CI publicada foram reproduzidas e corrigidas localmente:
+o smoke test de anúncios acompanha a interface atual; o teste SQL de concorrência cria uma
+sessão sintética compatível com `is_full_login_session()`. O job `finance-quality` dependia
+desses dois resultados. Passaram localmente 2.791 testes JavaScript, 121 arquivos pgTAP,
+219 testes de Edge Functions, 11 provas de concorrência adicionais, build, budget e os smoke
+tests de navegador posteriores ao ponto de falha. O scanner de segredos encontrou zero achados.
+
+A integração do PR ao Git não equivale à ativação do rollout de autenticação. As migrations
+03-07, o hook e as flags de e-mail primeiro/MFA permanecem sujeitos à ordem e aos bloqueios
+operacionais de `AUTH_RESTRUCTURING_GO_LIVE_CHECKLIST.md`. As notas abaixo registram a
+investigação e as limitações observadas em 20/11/2026.
+
+## Correção da vulnerabilidade de troca de senha via OTP de e-mail primeiro — 20/11/2026
+
+Esta seção resolve o gate P2 reaberto na revisão anterior (abaixo): o risco que lá era
+"inferido, não reproduzido" foi reproduzido de verdade contra GoTrue real nesta sessão, a causa
+raiz foi isolada com confiança, e o cadastro com e-mail primeiro foi corrigido na origem.
+
+### 1. Causa raiz comprovada
+
+O Custom Access Token Hook (`private.auth_scope_access_token`, migration `20261223000001`)
+grava um claim `role` customizado (`auth_signup`/`auth_recovery`/`auth_setup`/`authenticated`)
+que o PostgREST lê para `SET ROLE`. **O GoTrue não lê esse claim para autorizar seus próprios
+endpoints** (`PUT /auth/v1/user`, por exemplo). Qualquer sessão válida e não expirada -- não
+importa como foi emitida -- pode chamar `updateUser({password})` direto na API.
+
+A versão anterior do cadastro com e-mail primeiro (`requestEmailFirstSignup`) chamava
+`supabase.auth.signInWithOtp({ email, options: { shouldCreateUser: true } })`. Para um e-mail de
+conta **existente e já confirmada**, esse método não cria uma conta nova -- autentica a pessoa na
+conta existente por login passwordless (comportamento documentado e correto do GoTrue para esse
+método). A sessão resultante recebia o claim `role: auth_recovery` do hook (pensado para sinalizar
+"sessão restrita, sem acesso a recursos do app"), e o cliente de fato fazia logout imediato ao
+detectar essa role (`confirmEmailFirstOtp`, versão anterior). Mas esse logout é só uma decisão do
+React: uma chamada direta à API, com o mesmo token recebido por e-mail, nunca passa por ele.
+
+**Reproduzido nesta sessão, contra GoTrue v2.197.0 real com o hook de produção instalado
+verbatim** (não uma função simplificada -- ver evidência abaixo): uma conta existente e com
+onboarding completo, autenticada via esse OTP, teve a senha trocada por uma chamada direta
+`PUT /user` (200), a senha antiga parou de autenticar (400) e a nova passou a autenticar (200).
+
+### 2. Impacto real e condições necessárias
+
+- **Condição de exploração:** é preciso saber o e-mail da conta alvo e conseguir ler o código
+  OTP enviado a essa caixa de entrada (6 dígitos, 900 s de validade). Isso equivale, em termos de
+  acesso necessário, a conseguir completar uma recuperação de senha legítima -- não é um bypass
+  de autenticação sem esse acesso.
+- **O que a chamada direta concede:** a capacidade de trocar a senha da conta, equivalente em
+  poder a uma recuperação de senha legítima (`resetPasswordForEmail`) -- não mais do que isso.
+  Testado nesta sessão e **descartado**: a sessão não escala para `authenticated` nem antes nem
+  depois da troca de senha. `updateUser({password})` não adiciona o método `password` ao `amr` da
+  sessão atual; um refresh do token after a troca ainda devolve `role: auth_recovery`,
+  `amr: [{method:"otp"}]` -- sem acesso a `has_app_access()`/`is_superadmin()`/RLS/financeiro.
+  Os itens do pedido original que pressupunham escalação de privilégio (admin, MFA, carteira)
+  **não se confirmaram** nesta investigação.
+- **O que realmente está errado:** o mecanismo usado (login OTP genérico) não é o mecanismo que
+  o produto documenta e testa como "canal de recuperação" (template, sinalização e expectativa do
+  usuário diferentes de `resetPasswordForEmail`), e diverge do invariante que o próprio código já
+  assumia (`auth_recovery` = sessão sem poder nenhum). Uma pessoa que digitasse por engano o
+  e-mail de uma conta já existente na tela de cadastro acionaria, sem perceber, um mecanismo
+  equivalente a "esqueci minha senha" através da tela errada.
+
+### 3. Comportamento nativo do GoTrue vs. vulnerabilidade específica do Evolutus
+
+Não é uma vulnerabilidade do GoTrue em si: ele documenta e pretende que qualquer sessão
+autenticada (inclusive por OTP/login passwordless) possa chamar `updateUser`. A vulnerabilidade
+era de **uso**: o cadastro com e-mail primeiro usava um primitivo de login genérico
+(`signInWithOtp`) para o que deveria ser só uma etapa de confirmação de propriedade de e-mail de
+uma conta **nova**, sem verificar antes se aquele e-mail já tinha dono.
+
+Comparação decisiva feita nesta sessão: um OTP de recuperação legítima (`type=recovery`) e o OTP
+de login nessa conta existente (`type=email`/magiclink) produzem **o mesmo** `amr`
+(`{method:"otp"}`) e **a mesma** role (`auth_recovery`) -- o hook não tem como distingui-los.
+Por isso qualquer correção dentro do hook bloquearia recuperação legítima junto. A correção
+precisa acontecer **antes** de qualquer OTP ser emitido, não depois.
+
+### 4. Solução escolhida e justificativa
+
+Prioridade 1 do pedido original -- "usar o fluxo nativo de `signUp` quando adequado" -- já
+resolve o caso sem nenhum componente novo. `requestEmailFirstSignup` agora chama
+`supabase.auth.signUp(email, senhaDescartável)` (idêntico ao `registerUser` do cadastro
+convencional, já testado nos dois ambientes documentados: GoTrue local devolve `422
+user_already_exists`; o projeto hospedado devolve 200 com um usuário ofuscado e sem sessão --
+ambos sem enviar e-mail e sem autenticar a conta existente, comportamento já coberto por
+`registerUser: signUp ofuscado...` em `authRecoveryFlow.test.js`). `confirmEmailFirstOtp` passou
+a verificar com `type: 'signup'` em vez de `type: 'email'` -- um código desse tipo só existe para
+uma conta nova ou pendente; não há como ele resolver para uma conta já confirmada e completa.
+
+A senha descartável (`randomThrowawaySignupPassword`, 32 bytes aleatórios via
+`crypto.getRandomValues`) nunca é mostrada, logada ou reaproveitada -- a pessoa define a senha
+real só depois de confirmar o código, pelo `signup-password-sync` já existente, que já substitui
+qualquer senha anterior sem depender de conhecê-la (mesmo mecanismo que já protege contra
+pre-account hijacking no cadastro convencional).
+
+Isso elimina o `signInWithOtp` do cadastro com e-mail primeiro por completo -- a única chamada
+que criava a sessão perigosa. A pessoa que já tem conta não recebe nenhum e-mail deste fluxo
+(nem código, nem link); a tela de confirmação já mostra, sempre visível, "Já tem uma conta? Entre
+ou recupere sua senha" -- suficiente para orientar sem expor a existência da conta (ninguém
+distingue, pela resposta, se o e-mail já existia ou não). A alternativa de um dispatcher dedicado
+em Edge Function (service_role decidindo signUp vs. resetPasswordForEmail) foi avaliada e
+descartada por desnecessária: o `signUp` convencional já faz exatamente essa distinção
+nativamente, sem superfície nova para revisar.
+
+Não foi necessária nenhuma migration nova: a troca de `signInWithOtp` por `signUp` é inteiramente
+client-side, e a diferenciação de papéis que o hook já fazia (migrations 01-04, ainda suspensas
+por outros motivos -- ver checklist) continua válida para suas outras finalidades.
+
+### 5. Arquivos alterados
+
+- `src/services/authService.js`: `requestEmailFirstSignup` reaproveita `registerUser`;
+  `confirmEmailFirstOtp` verifica com `type: 'signup'`; nova função privada
+  `randomThrowawaySignupPassword`.
+- `src/pages/Register.jsx`: trata o outcome `unexpected_session` do e-mail primeiro (igual ao
+  cadastro convencional) na criação e no reenvio; removida a etapa `existing` (UI dedicada a
+  "conta existente"), inalcançável desde a correção -- o footer já visível da etapa de
+  confirmação já cobre essa orientação.
+- `src/services/authRecoveryFlow.test.js`: 4 testes novos fixando o comportamento correto
+  (nunca chama `signInWithOtp`; verifica com `type=signup`; defesa em profundidade se o hook
+  algum dia devolver outra role).
+- `src/pages/Register.test.js`: o teste de "conta existente" foi reescrito para refletir que o
+  outcome não é mais alcançável pelo fluxo normal -- testa só a defesa em profundidade.
+
+### 6. Migrations
+
+Nenhuma. A correção não depende de nenhuma migration pendente (01-07) nem do hook -- funciona
+igual com ou sem eles ligados, porque atua antes de qualquer OTP ser emitido.
+
+### 7. Resultados dos testes
+
+| Verificação | Resultado |
+| --- | --- |
+| `authRecoveryFlow.test.js` (authService, mocka só o SDK) | 33/33 (4 novos) |
+| `Register.test.js` (componente) | 21/21 |
+| `npm test` completo | **2.791/2.791**, 0 falhas |
+| `npm run lint` | 0 erros nos arquivos tocados (16 avisos preexistentes, não relacionados) |
+| `npm run build` / `npm run budget` | Aprovado (aviso preexistente do chunk do Primer, não tocado) |
+| Reprodução real da vulnerabilidade (GoTrue v2.197.0 + hook simplificado, Docker isolado) | PUT /user 200, senha antiga 400, senha nova 200 -- confirma a causa raiz |
+| Reprodução real com a função de produção verbatim (`private.auth_scope_access_token`) | Conta existente+completa: `role=auth_recovery`, PUT /user 200. Conta nova via OTP: `role=auth_signup`, PUT /user TAMBÉM 200 -- confirma que o GoTrue ignora a role em qualquer caso, não só no cenário de ataque |
+| Teste de escalação (refresh após troca de senha) | `amr`/`role` inalterados após refresh -- descarta escalação para `authenticated` |
+| `signUp()` contra conta existente confirmada (real, Docker isolado) | 200, usuário ofuscado (`identities:[]`, id diferente do real), sem sessão -- confirma que a correção não envia e-mail nem autentica a conta alvo |
+| `signUp()` contra e-mail novo / conta pendente (real, Docker isolado) | Tenta enviar e-mail de confirmação (falha só por falta de SMTP neste probe mínimo, não por lógica) -- mecânica idêntica ao cadastro convencional já homologado |
+
+### 8. Evidências de autorização no backend
+
+A autorização continua inteiramente no servidor: o GoTrue decide sozinho, a partir do estado
+real da conta (existe/confirmada/com OTP pendente), qual resposta dar a `signUp()` -- o cliente
+não envia nem recebe nenhum sinal que ele controle para essa decisão. `confirmEmailFirstOtp`
+mantém uma defesa em profundidade (nunca usa uma sessão que não seja `role=auth_signup`,
+mesmo sendo hoje inalcançável de outra forma) e `signup-password-sync`/`complete_user_onboarding`
+já exigiam e continuam exigindo essa mesma role antes de qualquer escrita.
+
+### 9. Riscos residuais
+
+- Homologação visual em navegador real do fluxo corrigido (e-mail primeiro, ponta a ponta) não
+  foi possível neste ambiente pelo mesmo limite de porta Docker já documentado nas seções
+  anteriores -- recomendado em staging antes de ligar a flag.
+- Os bloqueios operacionais já conhecidos (SMTP/HIBP/política de senha remota, matrícula MFA dos
+  2 superadmins, migrations 03-07 suspensas) são **anteriores e independentes** desta correção;
+  continuam valendo integralmente -- ver checklist.
+- `auth_email_first_ready` permanece **desligada**. Esta correção remove o obstáculo de
+  segurança específico que reabriu o gate P2; não é, por si só, autorização para ativar a flag --
+  os demais itens do checklist (B e C) continuam pendentes de ação humana/staging.
+
+### 10. Estado do PR #153
+
+Sem mudança de escopo além do já descrito: nenhum push, merge ou alteração remota nesta sessão.
+Os itens de CI já vermelhos antes desta correção (`js`/`ads-ux-browser-smoke.mjs`,
+`finance-quality`) são de publicidade/finanças, não tocados aqui.
+
+### 11. Checklist de publicação e rollback desta correção
+
+- [x] Causa raiz comprovada contra GoTrue real (não inferida).
+- [x] `signInWithOtp` removido do cadastro com e-mail primeiro.
+- [x] Recuperação de senha legítima inalterada (`resetPassword`/`verifyRecoveryToken`/
+      `updatePassword` não tocados).
+- [x] Testes automatizados verdes (unitários + suíte completa) e evidência real de GoTrue.
+- [ ] Homologação visual em staging (bloqueado neste ambiente, não nesta correção).
+- [ ] Autorização de ativação de `auth_email_first_ready` -- depende também dos itens B/C do
+      checklist, não só desta correção.
+
+**Rollback desta correção especificamente:** reverter `authService.js`/`Register.jsx` para a
+versão anterior não reabriria produção (a flag já está desligada), mas reintroduziria o
+`signInWithOtp` vulnerável assim que a flag fosse ligada -- não fazer isso sem repetir esta
+mesma análise.
+
 ## Revisão do PR #153 em 20/11/2026
 
 **Gate P2 reaberto:** o teste de sessão restrita prova acesso negado no banco, REST e

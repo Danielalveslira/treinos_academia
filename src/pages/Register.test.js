@@ -689,16 +689,21 @@ test('e-mail primeiro: OTP, senha posterior, onboarding único e login explícit
   ])
 })
 
-test('e-mail primeiro: código de conta existente não altera senha nem perfil', async () => {
+test('e-mail primeiro: código já não pode mais autenticar conta existente (defesa em profundidade)', async () => {
+  // confirmEmailFirstOtp agora só aceita type=signup: não há mais um OTP válido que leve a uma
+  // conta existente e completa (nunca é enviado nenhum e-mail para esse caso -- ver
+  // requestEmailFirstSignup). Esta falha simula só a defesa em profundidade dentro do próprio
+  // serviço (role inesperada), nunca um resultado alcançável pelo fluxo normal.
   globalThis.__reg.api.ready = () => Promise.resolve(true)
-  globalThis.__reg.api.confirmEmailFirst = () => Promise.resolve({ outcome: 'existing_account' })
+  globalThis.__reg.api.confirmEmailFirst = () => Promise.reject(Object.assign(new Error('AUTH_SCOPE_UNAVAILABLE'), { code: 'AUTH_SCOPE_UNAVAILABLE' }))
   const view = await mount()
   await reachFinal(view)
   await view.click('Criar conta')
   const otp = view.root().findByProps({ autoComplete: 'one-time-code' })
   await act(async () => otp.props.onChange({ target: { value: '123456' } }))
   await view.submit()
-  assert.equal(view.title(), 'Continue com seu e-mail')
+  assert.equal(view.title(), 'Confirme seu e-mail', 'permanece na etapa de código, sem tela dedicada de "conta existente"')
+  assert.equal(view.root().findAllByProps({ 'data-flash': 'danger' }).length, 1, 'mostra o erro genérico, não um estado especial')
   assert.equal(count('syncEmailFirst'), 0)
   assert.equal(count('completeEmailFirst'), 0)
 })

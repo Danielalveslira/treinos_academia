@@ -1,5 +1,14 @@
 # Autenticação Evolutus — status P1/P2/P4 (continuação, 18/11/2026)
 
+> **Superado em 20/11/2026 no ponto específico abaixo:** a descrição de `requestEmailFirstSignup`
+> usando `signInWithOtp` (linha "`signInWithOtp` (e-mail) → `verifyOtp` → ...") não reflete mais o
+> código. Esse método foi removido do cadastro com e-mail primeiro por permitir, contra uma conta
+> existente já confirmada, uma troca de senha direta na API do GoTrue sem passar pelo cliente --
+> reproduzido e corrigido nesta data. Ver
+> `AUTH_RESTRUCTURING_FINAL_TECHNICAL_REPORT.md` (seção "Correção da vulnerabilidade de troca de
+> senha via OTP de e-mail primeiro"). O restante deste documento (roles, hook, RLS/Storage) segue
+> válido como histórico.
+
 Este documento continua `AUTH_RESTRUCTURING_P0.md`. O trabalho abaixo já existia, não documentado, quando esta sessão retomou a tarefa; eu revisei, corrigi uma quebra de build nos testes e validei o estado atual. Nada foi enviado para ambiente remoto, `main` ou PR.
 
 ## 1. O que já existe (não commitado, branch `feat/advertiser-portal-ux`)
