@@ -5,7 +5,8 @@ import {
   claimNextBatch,
   completeMutation,
   failMutation,
-  getOutboxSummary,
+  getOutboxSummaryStrict,
+  listMutationsStrict,
   recoverStaleSyncing,
   releaseMutations,
 } from './outbox.js'
@@ -61,11 +62,21 @@ export async function syncOutbox({ force = false, reason = 'manual', deps, filte
   const userId = session?.userId
   if (!userId) return { status: 'no-session', userId: null }
 
-  const before = await getOutboxSummary(userId)
+  let before
+  try {
+    before = await getOutboxSummaryStrict(userId)
+  } catch {
+    return { status: 'storage-error', userId }
+  }
   // `syncing` conta: se a aba morreu no meio de um envio só sobram mutações em andamento, e é o lock
   // (não esta checagem) que decide se alguém realmente as está enviando.
   if (before.pending + before.syncing === 0)
-    return { status: 'idle', userId, remaining: before.total }
+    return {
+      status: before.failed ? 'failed' : 'idle',
+      userId,
+      remaining: before.total,
+      failed: before.failed,
+    }
   if (isBrowserOffline()) return { status: 'offline', userId }
 
   const lock = await deps.withLock(userId, () => run({ userId, force, reason, deps, filter }))
@@ -83,12 +94,30 @@ async function run({ userId, force, deps, filter }) {
   } finally {
     deps.onRunEnd?.(userId, result)
     deps.channel?.post('outbox-changed', userId)
-    deps.channel?.post(result.status === 'synced' ? 'sync-completed' : 'sync-failed', userId)
+    if (result.applied > 0) deps.channel?.post('records-applied', userId)
+    deps.channel?.post(
+      result.status === 'synced'
+        ? 'sync-completed'
+        : result.status === 'partial'
+          ? 'sync-partial'
+          : 'sync-failed',
+      userId
+    )
   }
 }
 
 async function execute({ userId, force, deps, filter }) {
   const outcome = { status: 'synced', userId, applied: 0, failed: 0, released: 0 }
+  try {
+    return await executeWithOutcome({ userId, force, deps, filter, outcome })
+  } catch {
+    // Uma falha após ACKs anteriores não pode apagar a contagem já aplicada: outras abas ainda
+    // precisam invalidar os registros que chegaram ao servidor nesta rodada.
+    return { ...outcome, status: 'storage-error' }
+  }
+}
+
+async function executeWithOutcome({ userId, force, deps, filter, outcome }) {
   try {
     // Com o lock em mãos nenhuma outra aba envia: o que estiver `syncing` é resto de crash.
     await recoverStaleSyncing(userId, deps.now())
@@ -146,15 +175,48 @@ async function execute({ userId, force, deps, filter }) {
       outcome[done] += 1
     }
   }
-  const after = await getOutboxSummary(userId, deps.now())
-  if (outcome.released > 0 || after.pending > 0) {
+  let remaining
+  try {
+    remaining = await listMutationsStrict(userId)
+  } catch {
+    return { ...outcome, status: 'storage-error' }
+  }
+  const after = queueReadiness(remaining, deps.now())
+  if (after.pending > 0 || after.syncing > 0) {
     return {
       ...outcome,
       status: outcome.released > 0 ? 'retry' : 'partial',
       nextAttemptAt: after.nextAttemptAt,
+      runnable: after.runnable,
+      failed: after.failed,
     }
   }
+  if (after.failed > 0) return { ...outcome, status: 'failed', failed: after.failed }
   return outcome
+}
+
+function queueReadiness(mutations, now) {
+  const blocked = new Set()
+  const result = { pending: 0, syncing: 0, failed: 0, runnable: false, nextAttemptAt: null }
+  for (const mutation of mutations) {
+    result[mutation.status] += 1
+    if (blocked.has(mutation.entity_id)) continue
+    if (mutation.status !== 'pending') {
+      blocked.add(mutation.entity_id)
+      continue
+    }
+    if (mutation.next_attempt_at && mutation.next_attempt_at > now) {
+      result.nextAttemptAt =
+        result.nextAttemptAt == null
+          ? mutation.next_attempt_at
+          : Math.min(result.nextAttemptAt, mutation.next_attempt_at)
+      blocked.add(mutation.entity_id)
+      continue
+    }
+    result.runnable = true
+    blocked.add(mutation.entity_id)
+  }
+  return result
 }
 
 // Devolve 'applied' | 'failed' | 'released' (contadores do resultado).
@@ -173,7 +235,10 @@ async function settle({ userId, mutation, result, deps }) {
     await failMutation(
       userId,
       mutation.mutation_id,
-      { code: 'CONFLICT', serverRow: result.server_row ?? null },
+      {
+        code: result.code === 'RECEIPT_CONTENT_CONFLICT' ? result.code : 'CONFLICT',
+        serverRow: result.server_row ?? null,
+      },
       now
     )
     deps.onConflict?.()
@@ -205,7 +270,7 @@ async function handleTransportError({ error, aborted, userId, ids, outcome, deps
   }
   deps.markUnreachable?.()
   await releaseMutations(userId, ids, { now, random: deps.random })
-  const after = await getOutboxSummary(userId, now)
+  const after = await getOutboxSummaryStrict(userId, now)
   return {
     ...outcome,
     status: 'retry',

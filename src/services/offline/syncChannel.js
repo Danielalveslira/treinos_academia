@@ -1,5 +1,5 @@
 // Comunicação entre abas: UMA aba sincroniza (lock), as outras só atualizam estado/UI.
-// Eventos: sync-started | sync-completed | sync-failed | outbox-changed  (sempre com userId).
+// Fila, aplicação remota e conclusão são sinais distintos (sempre com userId).
 // Preferência BroadcastChannel; sem ele, cai no evento `storage` do localStorage (que o navegador só
 // dispara em OUTRAS abas -- exatamente o que queremos). Sem nenhum dos dois: sem comunicação, e cada
 // aba ainda atualiza a si mesma (as pendências estão no IndexedDB, que é compartilhado).
@@ -8,8 +8,10 @@ export const SYNC_CHANNEL = 'evolutus-sync'
 export const SYNC_EVENTS = Object.freeze([
   'sync-started',
   'sync-completed',
+  'sync-partial',
   'sync-failed',
   'outbox-changed',
+  'records-applied',
 ])
 const STORAGE_KEY = 'evolutus:sync-signal'
 

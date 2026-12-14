@@ -131,7 +131,11 @@ test('ONLINE (sem regressão): listWorkoutsPage consulta o servidor com os mesmo
     ['w1', 'w2']
   )
   assert.equal(page.items[0].date, `${today}T12:00:00`)
-  assert.deepEqual(page.nextCursor, { date: today, createdAt: `${today}T09:00:00.000000+00:00` })
+  assert.deepEqual(page.nextCursor, {
+    date: today,
+    createdAt: `${today}T09:00:00.000000+00:00`,
+    id: 'w2',
+  })
   assert.equal(api.isLocalFallback(page), false)
   const [call] = globalThis.__calls
   assert.equal(call.table, 'workouts')
@@ -141,10 +145,51 @@ test('ONLINE (sem regressão): listWorkoutsPage consulta o servidor com os mesmo
     'eq(user_id,user-a)',
     'order(date,[object Object])',
     'order(created_at,[object Object])',
+    'order(id,[object Object])',
     'limit(2)',
     'eq(exercise_id,ex-1)',
     'gte(date,2026-01-01)',
   ])
+})
+
+test('paginação remota atravessa três registros com o mesmo timestamp usando o id', async () => {
+  const tied = ['c', 'b', 'a'].map((id) => row('user-a', id))
+  let calls = 0
+  online.handler = () => ({ data: calls++ === 0 ? tied.slice(0, 2) : tied.slice(2), error: null })
+  const first = await api.workouts.listWorkoutsPage('user-a', { pageSize: 2 })
+  const second = await api.workouts.listWorkoutsPage('user-a', {
+    pageSize: 2,
+    cursor: first.nextCursor,
+  })
+  assert.deepEqual(
+    [...first.items, ...second.items].map((item) => item.id),
+    ['c', 'b', 'a']
+  )
+  assert.equal(second.nextCursor, null)
+  const predicate = globalThis.__calls[1].steps.find(([name]) => name === 'or')?.[1]
+  assert.match(predicate, /created_at\.eq\.[^,]+,id\.lt\.b\)/)
+})
+
+test('cursor antigo reinicia a página sem apagar o cache local', async () => {
+  respond([row('user-a', 'c'), row('user-a', 'b')])
+  const page = await api.workouts.listWorkoutsPage('user-a', {
+    pageSize: 2,
+    cursor: { date: today, createdAt: `${today}T10:00:00.000000+00:00` },
+  })
+  assert.equal(page.restarted, true)
+  assert.deepEqual(
+    page.items.map((item) => item.id),
+    ['c', 'b']
+  )
+  assert.equal(
+    globalThis.__calls[0].steps.some(([name]) => name === 'or'),
+    false
+  )
+  await settle()
+  assert.deepEqual(
+    (await api.history.readCachedWorkouts('user-a')).rows.map((item) => item.id),
+    ['c', 'b']
+  )
 })
 
 test('o resultado do servidor atualiza o IndexedDB em segundo plano', async () => {

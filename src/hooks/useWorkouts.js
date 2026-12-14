@@ -45,9 +45,9 @@ export function useWorkouts(filters = {}) {
         cursor: query.data.nextCursor,
       })
       if (pending.current !== request) return
-      const items = [
-        ...new Map([...query.data.items, ...page.items].map((item) => [item.id, item])).values(),
-      ]
+      const items = page.restarted
+        ? page.items
+        : [...new Map([...query.data.items, ...page.items].map((item) => [item.id, item])).values()]
       query.setData({ items, nextCursor: page.nextCursor })
       setPagination({ key, loading: false, error: null })
     } catch (error) {

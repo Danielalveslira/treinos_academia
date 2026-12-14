@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { freshDatabase, rawAll, rawOpen, workoutRow } from './testSupport.js'
+import { freshDatabase, rawAll, rawOpen, workoutRow, withoutIndexedDb } from './testSupport.js'
 import {
   OPERATIONS,
   STATUS,
   enqueueWorkoutMutation,
   listMutations,
   claimNextBatch,
+  recoverStaleSyncing,
   getOutboxSummary,
   retryFailed,
   isRelevantToDate,
@@ -16,7 +17,8 @@ import { recordWorkoutsPage } from './historyCache.js'
 import { classifySyncError, syncOutbox, toWire } from './syncEngine.js'
 import { withSyncLock } from './syncLock.js'
 import { NETWORK_ERROR, makeDeps, makeServer } from './syncTestKit.js'
-import { isOfflineWriteEnabled } from './database.js'
+import { isOfflineWriteEnabled, request, withTransaction } from './database.js'
+import { STORES } from './schema.js'
 import { setOfflineRolloutUser, setRemoteRolloutSnapshot } from './rollout.js'
 
 const A = 'user-a'
@@ -134,6 +136,36 @@ test('mais de 25 mutações saem em vários lotes, em ordem de seq', async () =>
     ids
   )
   assert.deepEqual(await pendingOf(), [])
+})
+
+test('falha após um lote confirmado ainda comunica os registros aplicados às outras abas', async () => {
+  const server = makeServer()
+  let sessionReads = 0
+  const deps = makeDeps({
+    server,
+    extra: {
+      getSession: async () => {
+        if (++sessionReads === 3) throw new Error('sessão indisponível')
+        return { userId: A }
+      },
+    },
+  })
+  for (let i = 0; i < 26; i += 1) {
+    const id = `e${String(i).padStart(7, '0')}-0000-0000-0000-000000000000`
+    await enqueue(A, OPERATIONS.create, id, strength())
+  }
+  const result = await sync(deps)
+  assert.equal(result.status, 'storage-error')
+  assert.equal(result.applied, 25)
+  assert.equal(server.rowsOf(A).length, 25)
+  assert.equal(
+    deps.events.some((event) => event.type === 'records-applied'),
+    true
+  )
+  assert.equal(
+    deps.events.some((event) => event.type === 'sync-completed'),
+    false
+  )
 })
 
 test('sem pendências o engine não chama o servidor (e sem sessão não faz nada)', async () => {
@@ -394,7 +426,7 @@ test('falhas transitórias repetidas: depois do limite vira failed/RETRY_LIMIT e
   assert.equal(m.status, STATUS.failed)
   assert.equal(m.last_error.code, 'RETRY_LIMIT')
   const calls = deps.calls
-  assert.equal((await sync(deps, { force: true })).status, 'idle') // nada pendente para enviar
+  assert.equal((await sync(deps, { force: true })).status, 'failed') // falha preservada
   assert.equal(deps.calls, calls)
   assert.equal((await rawAll('workouts')).length, 1) // dado local intacto
   // Usuário aperta "Sincronizar agora": volta à fila e, com rede, sincroniza.
@@ -760,7 +792,7 @@ test('eventos entre abas: started, outbox-changed e completed/failed, sempre com
   await sync(ok)
   assert.deepEqual(
     ok.events.map((e) => e.type),
-    ['sync-started', 'outbox-changed', 'sync-completed']
+    ['sync-started', 'outbox-changed', 'records-applied', 'sync-completed']
   )
   assert.ok(ok.events.every((e) => e.userId === A))
   const bad = makeDeps({
@@ -916,7 +948,7 @@ test('old exercise.create is retained as a permanent failure while unrelated wor
   assert.equal(remaining[0].payload.name, 'Criação antiga')
   assert.equal(remaining[0].payload.note, 'Anotação recuperável')
   assert.equal(await retryFailed(A), 0, 'permanent exercise failure never returns to pending')
-  assert.equal((await syncOutbox({ deps, force: true })).status, 'idle')
+  assert.equal((await syncOutbox({ deps, force: true })).status, 'failed')
 })
 
 test('inconsistent catalog references fail definitively without discarding offline payload or blocking other workouts', async () => {
@@ -961,6 +993,219 @@ test('inconsistent catalog references fail definitively without discarding offli
   assert.equal(failed.last_error.code, 'catalog_exercise_not_published')
   assert.deepEqual(failed.payload, strength())
   const calls = deps.calls
-  assert.equal((await syncOutbox({ deps, force: true })).status, 'idle')
+  assert.equal((await syncOutbox({ deps, force: true })).status, 'failed')
   assert.equal(deps.calls, calls, 'no automatic retry loop')
 })
+
+test('ACK perdido seguido de edição preserva o primeiro envio e aplica a última edição', async () => {
+  const row = workoutRow({ id: E1, created_at: 'c0', updated_at: 'v1' })
+  const server = makeServer()
+  server.seed(row)
+  await recordWorkoutsPage(A, [row], { now: NOW })
+  await enqueue(A, OPERATIONS.update, E1, strength(90), { baseUpdatedAt: 'v1' })
+  const deps = makeDeps({
+    server,
+    behavior: {
+      after: (call) => {
+        if (call === 1) throw NETWORK_ERROR()
+      },
+    },
+  })
+  assert.equal((await sync(deps)).status, 'retry')
+  const [first] = await pendingOf()
+  await enqueue(A, OPERATIONS.update, E1, strength(95))
+  const queued = await pendingOf()
+  assert.equal(queued.length, 2)
+  assert.equal(queued[0].mutation_id, first.mutation_id)
+  assert.equal(queued[0].payload.set_details[0].weight, 90)
+  assert.notEqual(queued[1].mutation_id, first.mutation_id)
+  const result = await sync(deps, { force: true })
+  assert.equal(result.status, 'synced')
+  assert.equal(server.rows.get(`${A}|${E1}`).set_details[0].weight, 95)
+  assert.deepEqual(await pendingOf(), [])
+  assert.ok(server.batches.every((batch) => batch.filter((m) => m.entity_id === E1).length <= 1))
+})
+
+test('ACK perdido seguido de exclusão aplica a exclusão depois de confirmar a edição', async () => {
+  const row = workoutRow({ id: E1, created_at: 'c0', updated_at: 'v1' })
+  const server = makeServer()
+  server.seed(row)
+  await recordWorkoutsPage(A, [row], { now: NOW })
+  await enqueue(A, OPERATIONS.update, E1, strength(90), { baseUpdatedAt: 'v1' })
+  const deps = makeDeps({
+    server,
+    behavior: {
+      after: (call) => {
+        if (call === 1) throw NETWORK_ERROR()
+      },
+    },
+  })
+  await sync(deps)
+  await enqueue(A, OPERATIONS.delete, E1, null)
+  assert.deepEqual(
+    (await pendingOf()).map((m) => m.operation),
+    [OPERATIONS.update, OPERATIONS.delete]
+  )
+  assert.equal((await sync(deps, { force: true })).status, 'synced')
+  assert.equal(server.rowsOf(A).length, 0)
+  assert.deepEqual(await pendingOf(), [])
+})
+
+test('recuperação após crash seleciona uma mutação por entidade e preserva a ordem', async () => {
+  const row = workoutRow({ id: E1, created_at: 'c0', updated_at: 'v1' })
+  await recordWorkoutsPage(A, [row], { now: NOW })
+  await enqueue(A, OPERATIONS.update, E1, strength(90), { baseUpdatedAt: 'v1' })
+  await claimNextBatch(A, { now: NOW })
+  await enqueue(A, OPERATIONS.update, E1, strength(95))
+  await recoverStaleSyncing(A, NOW)
+  const batch = await claimNextBatch(A, { now: NOW, force: true })
+  assert.equal(batch.length, 1)
+  assert.equal(batch[0].payload.set_details[0].weight, 90)
+  assert.equal((await pendingOf())[1].status, STATUS.pending)
+})
+
+test('alteração real de outro aparelho não usa a versão posterior do recibo como base', async () => {
+  const row = workoutRow({ id: E1, created_at: 'c0', updated_at: 'v1' })
+  const server = makeServer()
+  server.seed(row)
+  await recordWorkoutsPage(A, [row], { now: NOW })
+  await enqueue(A, OPERATIONS.update, E1, strength(90), { baseUpdatedAt: 'v1' })
+  const deps = makeDeps({
+    server,
+    behavior: {
+      after: (call) => {
+        if (call === 1) throw NETWORK_ERROR()
+      },
+    },
+  })
+  await sync(deps)
+  await enqueue(A, OPERATIONS.update, E1, strength(95))
+  server.seed({
+    ...server.rows.get(`${A}|${E1}`),
+    updated_at: 'v-other',
+    set_details: [{ weight: 70, reps: 10 }],
+  })
+  const result = await sync(deps, { force: true })
+  assert.equal(result.status, 'failed')
+  assert.equal((await pendingOf())[0].last_error.code, 'CONFLICT')
+  assert.equal(server.rows.get(`${A}|${E1}`).set_details[0].weight, 70)
+})
+
+test('lote parcialmente aplicado sinaliza falha e atualização entre abas sem sucesso falso', async () => {
+  const server = makeServer()
+  const deps = makeDeps({ server })
+  await enqueue(A, OPERATIONS.create, E1, strength(80))
+  await enqueue(A, OPERATIONS.create, E2, strength(-5))
+  const result = await sync(deps)
+  assert.equal(result.status, 'failed')
+  assert.equal(result.applied, 1)
+  assert.equal(result.failed, 1)
+  assert.ok(deps.events.some((event) => event.type === 'records-applied'))
+  assert.ok(!deps.events.some((event) => event.type === 'sync-completed'))
+})
+
+test('falha de leitura do IndexedDB retorna storage-error em vez de fila vazia', async () => {
+  const restore = withoutIndexedDb()
+  try {
+    const result = await sync(makeDeps({ server: makeServer() }))
+    assert.equal(result.status, 'storage-error')
+  } finally {
+    restore()
+  }
+})
+
+test('ao atingir o limite de lotes, trabalho elegível permanece marcado para retomada', async () => {
+  const payload = strength(80)
+  await withTransaction([STORES.outbox], 'readwrite', ({ outbox }) => {
+    for (let i = 0; i < 501; i += 1) {
+      outbox.put({
+        mutation_id: crypto.randomUUID(),
+        user_id: A,
+        seq: i + 1,
+        entity_id: `e${String(i).padStart(7, '0')}-0000-0000-0000-000000000000`,
+        operation: OPERATIONS.create,
+        payload,
+        status: STATUS.pending,
+        attempts: 0,
+        last_attempt_at: null,
+        created_at: new Date(NOW).toISOString(),
+      })
+    }
+  })
+  const server = makeServer()
+  const deps = makeDeps({ server })
+  const first = await sync(deps)
+  assert.equal(first.status, 'partial')
+  assert.equal(first.applied, 500)
+  assert.equal(first.runnable, true)
+  assert.equal((await pendingOf()).length, 1)
+  const second = await sync(deps)
+  assert.equal(second.status, 'synced')
+  assert.deepEqual(await pendingOf(), [])
+})
+
+test('dependente de falha permanente não produz trabalho elegível nem loop de retry', async () => {
+  await enqueue(A, OPERATIONS.create, E1, strength(80))
+  const [first] = await pendingOf()
+  await claimNextBatch(A, { now: NOW })
+  await enqueue(A, OPERATIONS.update, E1, strength(90))
+  const { failMutation } = await import('./outbox.js')
+  await failMutation(A, first.mutation_id, { code: 'EXERCISE_NOT_FOUND' }, NOW)
+  const result = await sync(makeDeps({ server: makeServer() }), { force: true })
+  assert.equal(result.status, 'partial')
+  assert.equal(result.runnable, false)
+  assert.equal(result.nextAttemptAt, null)
+  assert.equal(result.applied, 0)
+})
+
+test('conflito de recibo antigo preserva o código necessário para reenviar com nova identidade', async () => {
+  await recordWorkoutsPage(A, [workoutRow({ id: E1, updated_at: 'v1' })], { now: NOW })
+  await enqueue(A, OPERATIONS.update, E1, strength(95), { baseUpdatedAt: 'v1' })
+  const deps = makeDeps({
+    server: makeServer(),
+    extra: {
+      rpc: async (wire) => ({
+        results: [
+          {
+            mutation_id: wire[0].mutation_id,
+            status: 'conflict',
+            code: 'RECEIPT_CONTENT_CONFLICT',
+            server_row: workoutRow({ id: E1, updated_at: 'v2' }),
+          },
+        ],
+      }),
+    },
+  })
+  const result = await sync(deps)
+  assert.equal(result.status, 'failed')
+  assert.equal((await pendingOf())[0].last_error.code, 'RECEIPT_CONTENT_CONFLICT')
+})
+
+for (const legacyReceipt of [false, true])
+  test(`PWA antiga compactou edição após ACK perdido (${legacyReceipt ? 'recibo legado' : 'recibo novo'}): resolução preserva a edição`, async () => {
+    const server = makeServer()
+    const deps = makeDeps({
+      server,
+      behavior: {
+        after: (call) => {
+          if (call === 1) throw NETWORK_ERROR()
+        },
+      },
+    })
+    const queued = await enqueue(A, OPERATIONS.create, E1, strength(80))
+    assert.equal((await sync(deps)).status, 'retry')
+    if (legacyReceipt) server.receipts.get(`${A}|${queued.mutation_id}`).payload = null
+    await withTransaction([STORES.outbox], 'readwrite', async ({ outbox }) => {
+      const mutation = await request(outbox.get(queued.mutation_id))
+      mutation.payload = strength(95) // simula a compactação feita pela PWA antiga
+      outbox.put(mutation)
+    })
+    const conflict = await sync(deps, { force: true })
+    assert.equal(conflict.status, 'failed')
+    assert.equal((await pendingOf())[0].last_error.code, 'RECEIPT_CONTENT_CONFLICT')
+    assert.equal(await keepLocalAfterConflict(A, queued.mutation_id, { now: NOW }), true)
+    assert.notEqual((await pendingOf())[0].mutation_id, queued.mutation_id)
+    assert.equal((await sync(deps, { force: true })).status, 'synced')
+    assert.equal(server.rowsOf(A).length, 1)
+    assert.equal(server.rowsOf(A)[0].set_details[0].weight, 95)
+  })

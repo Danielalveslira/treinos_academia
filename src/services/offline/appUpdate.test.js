@@ -87,9 +87,13 @@ test('depois da atualização o seq CONTINUA do maior e nenhuma mutação é dup
   assert.equal(all[3].mutation_id, next.mutation_id)
   assert.equal(all[0].mutation_id, m1.mutation_id)
   assert.equal(all.length, 4) // nada duplicado
-  // compactação continua funcionando sobre uma mutação que já existia antes da atualização
+  // Após uma tentativa de envio, a identidade e o conteúdo antigos ficam preservados.
   await enqueue('e2', 21, OPERATIONS.update)
-  assert.equal((await listMutations(A)).length, 4)
+  const afterEdit = await listMutations(A)
+  assert.equal(afterEdit.length, 5)
+  assert.equal(afterEdit[1].mutation_id, all[1].mutation_id)
+  assert.deepEqual(afterEdit[1].payload, all[1].payload)
+  assert.equal(afterEdit[4].seq, 5)
 })
 
 test('o syncing deixado pela atualização NÃO fica eterno: é recuperado, a tentativa conta e o backoff é respeitado', async () => {
@@ -111,7 +115,7 @@ test('o syncing deixado pela atualização NÃO fica eterno: é recuperado, a te
   assert.equal(all.find((m) => m.entity_id === 'e3').status, STATUS.failed)
 })
 
-test('UPGRADE de schema futuro (v3) com outbox cheia: tudo preservado, índices intactos, nada travado', async () => {
+test('UPGRADE de schema futuro (v5) com outbox cheia: tudo preservado, índices intactos, nada travado', async () => {
   await populate()
   const before = await rawAll('outbox')
   await closeDatabase()
@@ -142,7 +146,7 @@ test('UPGRADE de schema futuro (v3) com outbox cheia: tudo preservado, índices 
 test('ABA ANTIGA aberta durante o upgrade de outra: libera a conexão (não trava o upgrade) e depois degrada sem perder nada', async () => {
   await populate()
   const before = await rawAll('outbox')
-  const oldTab = await openDatabase() // a aba antiga segura uma conexão v2
+  const oldTab = await openDatabase() // a aba antiga segura uma conexão v4
   assert.ok(oldTab)
   let versionChangeSeen = false
   oldTab.addEventListener('versionchange', () => {
@@ -150,7 +154,7 @@ test('ABA ANTIGA aberta durante o upgrade de outra: libera a conexão (não trav
   })
   MIGRATIONS.push((db) => db.createObjectStore('telemetry', { keyPath: 'id' }))
   try {
-    // A aba NOVA pede o upgrade para v3: se a antiga não fechasse, isto ficaria pendurado.
+    // A aba NOVA pede o upgrade para v5: se a antiga não fechasse, isto ficaria pendurado.
     const upgrade = await Promise.race([
       new Promise((resolve, reject) => {
         const open = globalThis.indexedDB.open(DB_NAME, MIGRATIONS.length)
@@ -167,7 +171,7 @@ test('ABA ANTIGA aberta durante o upgrade de outra: libera a conexão (não trav
   } finally {
     MIGRATIONS.pop()
   }
-  // A aba antiga (código v2) agora encontra um banco MAIS NOVO: não abre, não apaga, não escreve.
+  // A aba antiga (código v4) agora encontra um banco MAIS NOVO: não abre, não apaga, não escreve.
   const warn = console.warn
   console.warn = () => {}
   try {

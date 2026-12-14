@@ -6,9 +6,11 @@ import {
   MAX_ROWS_PER_USER,
   cacheWorkoutRow,
   forgetCachedWorkout,
+  overlayPendingWorkouts,
   readCachedWorkouts,
   recordWorkoutsPage,
 } from './historyCache.js'
+import { enqueueWorkoutMutation, OPERATIONS } from './outbox.js'
 
 beforeEach(freshDatabase)
 
@@ -57,12 +59,85 @@ test('paginação keyset local: nextCursor aponta a última linha e a página se
   assert.deepEqual(first.nextCursor, {
     date: '2026-10-05',
     createdAt: '2026-10-05T10:00:00.000000+00:00',
+    id: 'w4',
   })
   const second = await readCachedWorkouts('user-a', { limit: 2, cursor: first.nextCursor })
   assert.deepEqual(ids(second), ['w3', 'w2'])
   const third = await readCachedWorkouts('user-a', { limit: 2, cursor: second.nextCursor })
   assert.deepEqual(ids(third), ['w1'])
   assert.equal(third.nextCursor, null)
+})
+
+test('empate de microssegundos atravessa páginas sem perder nem repetir registros', async () => {
+  const at = '2026-10-05T10:00:00.123456+00:00'
+  await recordWorkoutsPage(
+    'user-a',
+    ['a', 'b', 'c'].map((id) => workoutRow({ id, created_at: at })),
+    { now: NOW }
+  )
+  const first = await readCachedWorkouts('user-a', { limit: 2 })
+  const second = await readCachedWorkouts('user-a', { limit: 2, cursor: first.nextCursor })
+  assert.deepEqual([...ids(first), ...ids(second)], ['c', 'b', 'a'])
+  assert.equal(second.nextCursor, null)
+})
+
+test('fusos equivalentes e frações em microssegundos preservam a ordem cronológica', async () => {
+  await recordWorkoutsPage(
+    'user-a',
+    [
+      workoutRow({ id: 'later', created_at: '2026-10-05T10:00:00.123457Z' }),
+      workoutRow({ id: 'same-b', created_at: '2026-10-05T07:00:00.123456-03:00' }),
+      workoutRow({ id: 'same-a', created_at: '2026-10-05T10:00:00.123456+00:00' }),
+    ],
+    { now: NOW }
+  )
+  assert.deepEqual(ids(await readCachedWorkouts('user-a')), ['later', 'same-b', 'same-a'])
+})
+
+test('reconciliação com empate não remove registros além da página consultada', async () => {
+  const at = '2026-10-05T10:00:00.123456+00:00'
+  const rows = ['d', 'c', 'b', 'a'].map((id) => workoutRow({ id, created_at: at }))
+  await recordWorkoutsPage('user-a', rows, { now: NOW })
+  await recordWorkoutsPage('user-a', rows.slice(0, 2), { now: NOW, limit: 2 })
+  assert.deepEqual(ids(await readCachedWorkouts('user-a')), ['d', 'c', 'b', 'a'])
+  const first = await readCachedWorkouts('user-a', { limit: 2 })
+  await recordWorkoutsPage('user-a', rows.slice(2), {
+    now: NOW,
+    limit: 2,
+    cursor: first.nextCursor,
+  })
+  assert.deepEqual(ids(await readCachedWorkouts('user-a')), ['d', 'c', 'b', 'a'])
+})
+
+test('overlay remove da página o treino movido para fora do filtro e do intervalo da página', async () => {
+  const serverRow = workoutRow({ id: 'move', created_at: '2026-10-05T10:00:00.123456Z' })
+  await recordWorkoutsPage('user-a', [serverRow], { now: NOW })
+  await enqueueWorkoutMutation('user-a', {
+    operation: OPERATIONS.update,
+    entityId: 'move',
+    payload: {
+      exercise_id: 'ex-2',
+      date: '2026-10-04',
+      type: 'strength',
+      set_details: [{ weight: 90, reps: 8 }],
+      note: 'editado',
+    },
+    now: NOW,
+  })
+  assert.deepEqual(
+    await overlayPendingWorkouts('user-a', [serverRow], {
+      filters: { exerciseId: 'ex-1' },
+      limit: 2,
+    }),
+    []
+  )
+  assert.deepEqual(
+    await overlayPendingWorkouts('user-a', [serverRow], {
+      cursor: { date: '2026-10-04', createdAt: serverRow.created_at, id: 'a' },
+      limit: 2,
+    }),
+    []
+  )
 })
 
 test('filtros locais iguais aos do serviço: exercício e intervalo de datas', async () => {
@@ -112,7 +187,7 @@ test('reconciliação com página CHEIA só apaga o trecho coberto: o que é mai
 
 test('reconciliação de página com cursor só mexe abaixo do cursor', async () => {
   await recordWorkoutsPage('user-a', sample(), { now: NOW })
-  const cursor = { date: '2026-10-05', createdAt: '2026-10-05T10:00:00.000000+00:00' }
+  const cursor = { date: '2026-10-05', createdAt: '2026-10-05T10:00:00.000000+00:00', id: 'w4' }
   // Segunda página do servidor (limit 5, incompleta): w2 foi apagada. w5/w4 estão acima do cursor e não são tocadas.
   await recordWorkoutsPage('user-a', [sample()[2], sample()[4]], { now: NOW, limit: 5, cursor })
   assert.deepEqual(ids(await readCachedWorkouts('user-a')), ['w5', 'w4', 'w3', 'w1'])

@@ -14,12 +14,12 @@ import { DB_NAME, DB_VERSION, MIGRATIONS, STORES, runMigrations } from './schema
 
 beforeEach(freshDatabase)
 
-test('cria evolutus-local-v1 na versão 3 com stores, chaves e índices do schema real', async () => {
+test('cria evolutus-local-v1 na versão 4 com stores, chaves e índices do schema real', async () => {
   const db = await openDatabase()
   assert.ok(db)
   assert.equal(db.name, 'evolutus-local-v1')
   assert.equal(db.version, DB_VERSION)
-  assert.equal(DB_VERSION, 3)
+  assert.equal(DB_VERSION, 4)
   assert.deepEqual([...db.objectStoreNames].sort(), [
     'exerciseCatalog',
     'offlineBootstrap',
@@ -41,7 +41,7 @@ test('cria evolutus-local-v1 na versão 3 com stores, chaves e índices do schem
   assert.deepEqual(info('userExercises'), { keyPath: ['user_id', 'id'], indexes: ['byUser'] })
   assert.deepEqual(info('workouts'), {
     keyPath: ['user_id', 'id'],
-    indexes: ['byUser', 'byUserDate'],
+    indexes: ['byUser', 'byUserDate', 'byUserDateV2'],
   })
   assert.deepEqual(info('syncMeta'), { keyPath: 'key', indexes: [] })
   assert.deepEqual(info('offlineBootstrap'), { keyPath: 'user_id', indexes: [] })
@@ -86,7 +86,7 @@ test('upgrade: uma migration nova roda a partir da versão antiga, preserva os d
       open.onsuccess = () => resolve(open.result)
       open.onerror = () => reject(open.error)
     })
-    assert.equal(upgraded.version, 4)
+    assert.equal(upgraded.version, 5)
     assert.ok(upgraded.objectStoreNames.contains('extra'))
     assert.ok(upgraded.objectStoreNames.contains('outbox'))
     const kept = await new Promise((resolve) => {
@@ -189,7 +189,7 @@ test('upgrade REAL v2 -> v3: a migration da Fase 4 só ADICIONA o bootstrap e pr
     open.onerror = () => reject(open.error)
   })
   const db = await openDatabase()
-  assert.equal(db.version, 3)
+  assert.equal(db.version, 4)
   assert.ok(db.objectStoreNames.contains('offlineBootstrap'))
   const read = (store, key) =>
     withTransaction([store], 'readonly', (stores) => request(stores[store].get(key)))
@@ -200,6 +200,61 @@ test('upgrade REAL v2 -> v3: a migration da Fase 4 só ADICIONA o bootstrap e pr
       request(offlineBootstrap.count())
     ),
     0
+  )
+})
+
+test('upgrade v3 -> v4 com duas abas preserva registros, outbox e a chave cronológica', async () => {
+  const first = await new Promise((resolve, reject) => {
+    const opening = globalThis.indexedDB.open(DB_NAME, 3)
+    opening.onupgradeneeded = (event) =>
+      runMigrations(opening.result, opening.transaction, event.oldVersion, 3)
+    opening.onsuccess = () => resolve(opening.result)
+    opening.onerror = () => reject(opening.error)
+  })
+  await new Promise((resolve, reject) => {
+    const tx = first.transaction(['workouts', 'outbox'], 'readwrite')
+    tx.objectStore('workouts').put({
+      user_id: 'user-a',
+      id: 'w1',
+      date: '2026-10-05',
+      created_at: '2026-10-05T07:00:00.123456-03:00',
+    })
+    tx.objectStore('outbox').put({
+      mutation_id: 'm1',
+      user_id: 'user-a',
+      entity_id: 'w1',
+      seq: 1,
+      operation: 'workout.update',
+      status: 'pending',
+      payload: { note: 'local' },
+    })
+    tx.oncomplete = resolve
+    tx.onerror = () => reject(tx.error)
+  })
+  const second = await new Promise((resolve, reject) => {
+    const opening = globalThis.indexedDB.open(DB_NAME, 3)
+    opening.onsuccess = () => resolve(opening.result)
+    opening.onerror = () => reject(opening.error)
+  })
+  let versionChanges = 0
+  for (const tab of [first, second])
+    tab.onversionchange = () => {
+      versionChanges += 1
+      tab.close()
+    }
+  const upgraded = await openDatabase()
+  assert.equal(versionChanges, 2)
+  assert.equal(upgraded.version, 4)
+  const row = await withTransaction([STORES.workouts], 'readonly', ({ workouts }) =>
+    request(workouts.get(['user-a', 'w1']))
+  )
+  assert.equal(row.created_at, '2026-10-05T07:00:00.123456-03:00')
+  assert.equal(row.sort_created_at, Date.parse(row.created_at) * 1000 + 456)
+  assert.deepEqual(
+    await withTransaction([STORES.outbox], 'readonly', ({ outbox }) =>
+      request(outbox.get('m1'))
+    ).then((mutation) => mutation.payload),
+    { note: 'local' }
   )
 })
 

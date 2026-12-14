@@ -60,9 +60,20 @@ export function makeServer() {
     const receipt = receipts.get(`${uid}|${item.mutation_id}`)
     if (receipt) {
       const row = rows.get(key)
+      if (receipt.operation !== item.operation || receipt.entity_id !== item.entity_id)
+        return { status: 'rejected', code: 'MUTATION_ID_REUSED' }
+      if (
+        (receipt.payload != null && receipt.payload !== JSON.stringify(item.payload ?? null)) ||
+        (receipt.payload == null && item.payload && (!row || !sameContent(row, item.payload)))
+      )
+        return {
+          status: 'conflict',
+          code: 'RECEIPT_CONTENT_CONFLICT',
+          server_row: row ? { ...row } : null,
+        }
       return {
         status: 'already_applied',
-        server_updated_at: row?.updated_at ?? receipt.server_updated_at,
+        server_updated_at: receipt.server_updated_at,
         row: row ? { ...row } : undefined,
       }
     }
@@ -77,6 +88,7 @@ export function makeServer() {
         entity_id: item.entity_id,
         outcome,
         server_updated_at: at,
+        payload: JSON.stringify(item.payload ?? null),
       })
     if (item.operation === 'workout.create') {
       // Mesma semântica do trigger real: só valida a ficha no INSERT de fato, nunca num reenvio

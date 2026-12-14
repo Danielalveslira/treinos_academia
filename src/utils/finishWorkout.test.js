@@ -5,7 +5,7 @@ const finish = (result) =>
   runFinishWorkout({
     isOnline: () => true,
     getDay: async () => '2026-10-26',
-    flushPending: async () => ({}),
+    flushPending: async () => ({ pending: 0, failed: 0 }),
     completeSession: async () => result,
     classifyError: () => 'other',
   })
@@ -21,4 +21,31 @@ test('structured rejection never navigates; zero coins is valid', async () => {
   assert.equal((await finish(undefined)).outcome, 'error')
   for (const key of ['offline', 'pending', 'attention', 'error', 'insufficient', 'invalid'])
     assert.ok(FINISH_MESSAGES[key])
+})
+
+test('finalização exige uma contagem confiável da fila local', async () => {
+  let completed = false
+  const run = (flushPending) =>
+    runFinishWorkout({
+      isOnline: () => true,
+      getDay: async () => '2026-10-26',
+      flushPending,
+      completeSession: async () => {
+        completed = true
+        return { status: 'completed' }
+      },
+      classifyError: () => 'other',
+    })
+  assert.equal((await run(async () => ({}))).outcome, 'error')
+  assert.equal(
+    (
+      await run(async () => {
+        throw Error('storage')
+      })
+    ).outcome,
+    'error'
+  )
+  assert.equal((await run(async () => ({ pending: 1, failed: 0 }))).outcome, 'pending')
+  assert.equal(completed, false)
+  assert.equal((await run(async () => ({ pending: 0, failed: 0, other: 2 }))).outcome, 'done')
 })

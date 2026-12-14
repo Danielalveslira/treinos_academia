@@ -30,7 +30,9 @@ export async function runFinishWorkout({
   if (!isOnline()) return { outcome: 'offline' }
   try {
     const day = await getDay()
-    const { pending = 0, failed = 0 } = await flushPending(day)
+    const { pending, failed } = await flushPending(day)
+    if (![pending, failed].every((count) => Number.isSafeInteger(count) && count >= 0))
+      return { outcome: 'error' }
     if (failed > 0) return { outcome: 'attention', failed }
     if (pending > 0) return { outcome: 'pending', remaining: pending }
     const result = await completeSession()

@@ -1,8 +1,9 @@
 import { invalidateWorkoutCache } from '../../utils/pageCache.js'
 import {
   discardMutation,
+  canDiscardMutation,
   keepLocalAfterConflict,
-  listMutations,
+  listMutationsStrict,
   OPERATIONS,
   recoverMutationWithoutSheet,
   retryFailed,
@@ -14,7 +15,17 @@ import { refreshSyncStatus } from './syncStatusStore.js'
 // Ações do usuário sobre mutações que precisam de atenção (tela "Ver detalhes" do SyncStatus).
 
 export async function listFailedMutations(userId) {
-  return (await listMutations(userId)).filter((mutation) => mutation.status === STATUS.failed)
+  const all = await listMutationsStrict(userId)
+  const seen = new Set()
+  return [...all]
+    .reverse()
+    .map((mutation) => {
+      const hasDependents = seen.has(mutation.entity_id)
+      seen.add(mutation.entity_id)
+      return { ...mutation, hasDependents }
+    })
+    .reverse()
+    .filter((mutation) => mutation.status === STATUS.failed)
 }
 
 const REASONS = {
@@ -23,6 +34,8 @@ const REASONS = {
   LEGACY_EXERCISE_READ_ONLY:
     'Exercício antigo: novos treinos exigem um exercício do Catálogo Evolutus. Este registro permanece neste aparelho.',
   CONFLICT: 'Este treino foi alterado em outro aparelho.',
+  RECEIPT_CONTENT_CONFLICT:
+    'Uma edição anterior foi confirmada; esta alteração precisa ser reenviada.',
   NOT_FOUND: 'Este treino foi apagado em outro aparelho.',
   INVALID_PAYLOAD: 'Os dados deste registro não foram aceitos.',
   SHEET_NOT_READY:
@@ -44,7 +57,21 @@ const REASONS = {
 export const failureReason = (mutation) =>
   REASONS[mutation.last_error?.code] || 'Não foi possível sincronizar este registro.'
 
-export const isConflict = (mutation) => mutation.last_error?.code === 'CONFLICT'
+export const isConflict = (mutation) =>
+  mutation.last_error?.code === 'RECEIPT_CONTENT_CONFLICT' ||
+  (mutation.last_error?.code === 'CONFLICT' && Boolean(mutation.last_error?.server_row?.updated_at))
+export const isDiscardable = (mutation) =>
+  canDiscardMutation(mutation) &&
+  !(
+    mutation.hasDependents &&
+    !mutation.last_error?.server_row &&
+    mutation.last_error?.code === 'RECEIPT_CONTENT_CONFLICT'
+  ) &&
+  !(
+    mutation.operation === OPERATIONS.create &&
+    mutation.hasDependents &&
+    !mutation.last_error?.server_row
+  )
 
 // Ficha excluída em outro aparelho: "Tentar de novo" só repetiria o mesmo erro; a saída é remover o
 // vínculo inválido e reenviar (ver recoverMutationWithoutSheet). Espelha exatamente as condições que
@@ -59,13 +86,16 @@ export const isRecoverableSheetGap = (mutation) =>
 // 'keep' = manter o meu (só conflito) | 'retry' = tentar de novo |
 // 'recover-without-sheet' = salvar treino sem ficha (só SHEET_NOT_FOUND) | 'discard' = descartar a mudança local
 export async function resolveFailedMutation(userId, mutation, action) {
-  if (action === 'keep') await keepLocalAfterConflict(userId, mutation.mutation_id)
-  else if (action === 'discard') await discardMutation(userId, mutation.mutation_id)
-  else if (action === 'retry') await retryFailed(userId)
+  let changed = false
+  if (action === 'keep') changed = await keepLocalAfterConflict(userId, mutation.mutation_id)
+  else if (action === 'discard') changed = await discardMutation(userId, mutation.mutation_id)
+  else if (action === 'retry') changed = (await retryFailed(userId)) > 0
   else if (action === 'recover-without-sheet')
-    await recoverMutationWithoutSheet(userId, mutation.mutation_id)
+    changed = await recoverMutationWithoutSheet(userId, mutation.mutation_id)
+  if (!changed) return false
   invalidateWorkoutCache(userId)
   await refreshSyncStatus(userId)
   announceOutboxChanged(userId)
   if (action !== 'discard') requestSync('resolve', { force: true })
+  return true
 }

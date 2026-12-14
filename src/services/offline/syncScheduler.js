@@ -3,7 +3,8 @@ import { supabase } from '../../supabase/config'
 import { createProbe } from './connectivity.js'
 import { createSyncChannel } from './syncChannel.js'
 import { withSyncLock } from './syncLock.js'
-import { STATUS, isRelevantToDate, listMutations, retryFailed } from './outbox.js'
+import { STATUS, isRelevantToDate, listMutationsStrict, retryFailed } from './outbox.js'
+import { isOfflineWriteEnabled } from './database.js'
 import { syncOutbox } from './syncEngine.js'
 import { recordOfflineDiagnostic } from './diagnostics.js'
 import { queueOfflineTelemetry } from './telemetry.js'
@@ -90,7 +91,7 @@ async function runOnce({ reason, force, filter = null }) {
   if (result.status === 'synced' && result.failed === 0 && result.applied > 0)
     queueOfflineTelemetry('sync_completed').catch(() => {})
   if (result.status === 'retry' || result.status === 'unreachable') hadRetry = true
-  else if (result.status === 'synced' && result.applied > 0 && hadRetry) {
+  else if (result.status === 'synced' && result.failed === 0 && result.applied > 0 && hadRetry) {
     queueOfflineTelemetry('sync_recovered').catch(() => {})
     hadRetry = false
   }
@@ -106,20 +107,32 @@ async function runOnce({ reason, force, filter = null }) {
     queueOfflineTelemetry('sync_failed', { error_code: errorCode }).catch(() => {})
   }
   try {
-    await refreshSyncStatus(result.userId ?? undefined)
-    if (result.applied > 0 && getSyncSnapshot().pending === 0) markSynced()
+    const verified = await refreshSyncStatus(result.userId ?? undefined)
+    if (
+      verified &&
+      result.status === 'synced' &&
+      getSyncSnapshot().pending === 0 &&
+      getSyncSnapshot().failed === 0
+    )
+      markSynced()
   } finally {
     setSyncing(false)
   }
-  scheduleRetry(result)
+  scheduleRetry(result, { filtered: Boolean(filter) })
   return result
 }
 
-function scheduleRetry(result) {
+function scheduleRetry(result, { filtered = false } = {}) {
+  if (filtered) return // a rodada por dia não altera o agendamento global
   clearTimeout(retryTimer)
   retryTimer = null
-  if (result.status !== 'retry' && result.status !== 'unreachable') return
-  const wait = result.nextAttemptAt ? result.nextAttemptAt - Date.now() : 15_000
+  if (!['retry', 'unreachable', 'partial'].includes(result.status)) return
+  if (result.status === 'partial' && !result.runnable && !result.nextAttemptAt) return
+  const wait = result.runnable
+    ? 2_000
+    : result.nextAttemptAt
+      ? result.nextAttemptAt - Date.now()
+      : 15_000
   retryTimer = setTimeout(
     () => {
       if (globalThis.document?.visibilityState === 'hidden') return // o evento de foreground retoma
@@ -180,9 +193,11 @@ export async function syncNow() {
 // Devolve { pending, failed, other }: relevantes ainda não confirmadas, relevantes que precisam de
 // atenção, e quantas mutações de outros dias seguem na fila (informativo).
 export async function flushPending(userId, { date } = {}) {
+  // A feature disabled on a browser without IndexedDB cannot have created a local outbox.
+  if (!globalThis.indexedDB && !isOfflineWriteEnabled()) return { pending: 0, failed: 0, other: 0 }
   const relevant = (mutation) => isRelevantToDate(mutation, date)
   await enqueueRun({ reason: 'finish', force: true, filter: relevant })
-  const all = await listMutations(userId)
+  const all = await listMutationsStrict(userId)
   const mine = all.filter(relevant)
   return {
     pending: mine.filter((m) => m.status === STATUS.pending || m.status === STATUS.syncing).length,
@@ -209,7 +224,7 @@ export function startSyncScheduler(userId) {
   const unsubscribe = channel.subscribe((message) => {
     if (message.userId === getSyncSnapshot().userId) {
       refreshSyncStatus(message.userId)
-      if (message.type === 'sync-completed') invalidateWorkoutCache(message.userId)
+      if (message.type === 'records-applied') invalidateWorkoutCache(message.userId)
     }
   })
   setOnline(globalThis.navigator?.onLine !== false)
