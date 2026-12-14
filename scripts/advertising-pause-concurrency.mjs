@@ -39,7 +39,7 @@ const ad = randomUUID()
 const placement = 'pause_race_' + randomUUID().replaceAll('-', '')
 const order = randomUUID()
 const price = randomUUID()
-const claims = JSON.stringify({ sub: user, role: 'authenticated', session_id: session })
+const claims = JSON.stringify({ sub: user, role: 'authenticated', session_id: session, amr: [{ method: 'password', timestamp: Math.floor(Date.now() / 1000) }] })
 const asOwner = async (source) => {
   // Resolve test-only observed values before switching to authenticated. Real clients receive
   // these fields through get_advertising_campaigns, without direct table SELECT privileges.
@@ -60,6 +60,7 @@ await sql(`insert into auth.users(id,aud,role,email,encrypted_password,email_con
   insert into auth.sessions(id,user_id,created_at,updated_at) values(${q(session)},${q(user)},now(),now());
   update public.users set legal_acceptance_version=(select version from public.legal_policy where id),
     legal_acceptance_digest=(select digest from public.legal_policy where id) where id=${q(user)};
+  insert into private.auth_onboarding_completed(user_id,completed_at,source) values(${q(user)},now(),'legacy');
   insert into public.advertiser_accounts(id,name,created_by,owner_user_id)
     values(${q(account)},'Synthetic pause race',${q(user)},${q(user)});
   insert into public.advertiser_members(account_id,user_id,permission,granted_by)

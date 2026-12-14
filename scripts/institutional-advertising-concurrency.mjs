@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { execFile } from 'node:child_process'
 
 const container = process.env.PG_TEST_CONTAINER || 'supabase_db_treinos_academia'
-if (!['supabase_db_treinos_academia', 'evolutus_ads_pg'].includes(container))
+if (!['hdb', 'supabase_db_treinos_academia', 'evolutus_ads_pg'].includes(container))
   throw Error('DISPOSABLE_DATABASE_REQUIRED')
 const info = JSON.parse(execFileSync('docker', ['inspect', container], { encoding: 'utf8' }))[0]
 if (!/supabase\/postgres:17\./.test(info.Config.Image)) throw Error('LOCAL_POSTGRES_REQUIRED')
@@ -33,7 +33,7 @@ async function sql(source) {
 const admin = randomUUID()
 const session = randomUUID()
 const ids = [randomUUID(), randomUUID()]
-const claims = JSON.stringify({ sub: admin, role: 'authenticated', session_id: session })
+const claims = JSON.stringify({ sub: admin, role: 'authenticated', session_id: session, amr: [{ method: 'password', timestamp: Math.floor(Date.now() / 1000) }] })
 const asAdmin = (statement) =>
   sql(
     `begin;select set_config('request.jwt.claim.sub',${quote(admin)},true);select set_config('request.jwt.claims',${quote(claims)},true);set local role authenticated;${statement};commit;`
@@ -58,7 +58,7 @@ await sql(
   `insert into auth.users(id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at) values(${quote(admin)},'authenticated','authenticated',${quote(admin + '@example.invalid')},'x',now(),'{}','{}',now(),now())`
 )
 await sql(
-  `insert into auth.sessions(id,user_id,created_at,updated_at) values(${quote(session)},${quote(admin)},now(),now());update public.users set role='superadmin' where id=${quote(admin)}`
+  `insert into auth.sessions(id,user_id,created_at,updated_at) values(${quote(session)},${quote(admin)},now(),now());update public.users set role='superadmin' where id=${quote(admin)};update public.users u set legal_acceptance_version=p.version,legal_acceptance_digest=p.digest,legal_acceptance_accepted_at=now() from public.legal_policy p where p.id and p.published and u.id=${quote(admin)};insert into private.auth_onboarding_completed(user_id,completed_at,source) values(${quote(admin)},now(),'legacy')`
 )
 assert.equal(
   await sql(

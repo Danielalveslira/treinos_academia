@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { SYNTHETIC_COMMERCIAL_TERMS_SQL, confirmWithTermsSql } from './lib/commercial-terms-fixture.mjs'
 const container = process.env.PG_TEST_CONTAINER || 'supabase_db_treinos_academia'
-if (!['supabase_db_treinos_academia', 'evolutus_price_phase1_db'].includes(container))
+if (!['hdb', 'supabase_db_treinos_academia', 'evolutus_price_phase1_db'].includes(container))
   throw Error('DISPOSABLE_DATABASE_REQUIRED')
 const execute = promisify(execFile),
   q = (v) => "'" + String(v).replaceAll("'", "''") + "'"
@@ -43,7 +43,7 @@ const claims = (id) =>
 const asUser = (id, source) => sql(`begin;${claims(id)}${source};commit;`)
 for (const id of [owner, admin])
   await sql(
-    `insert into auth.users(id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)values(${q(id)},'authenticated','authenticated',${q(id + '@example.invalid')},'x',now(),'{}','{}',now(),now());insert into auth.sessions(id,user_id,created_at,updated_at)values(${q(sessions.get(id))},${q(id)},now(),now());update public.users set legal_acceptance_version=(select version from public.legal_policy where id),legal_acceptance_digest=(select digest from public.legal_policy where id) where id=${q(id)}`
+    `insert into auth.users(id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)values(${q(id)},'authenticated','authenticated',${q(id + '@example.invalid')},'x',now(),'{}','{}',now(),now());insert into auth.sessions(id,user_id,created_at,updated_at)values(${q(sessions.get(id))},${q(id)},now(),now());update public.users set legal_acceptance_version=(select version from public.legal_policy where id),legal_acceptance_digest=(select digest from public.legal_policy where id) where id=${q(id)};insert into private.auth_onboarding_completed(user_id,completed_at,source)values(${q(id)},now(),'legacy')`
   )
 await sql(
   `update public.users set role='superadmin' where id=${q(admin)};update public.storefront_settings set max_products=10,max_storefronts=3 where id`

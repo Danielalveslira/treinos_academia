@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto'
 const container = process.env.PG_TEST_CONTAINER || 'supabase_db_treinos_academia'
 if (
   ![
+    'hdb',
     'supabase_db_treinos_academia',
     'evolutus_price_phase1_db',
     'evolutus_integrated_db',
@@ -61,9 +62,10 @@ const claims = (user, recent = false) =>
       sub: user,
       role: 'authenticated',
       session_id: sessions.get(user),
-      ...(recent
-        ? { amr: [{ method: 'password', timestamp: Math.floor(Date.now() / 1000) }] }
-        : {}),
+      // is_full_login_session() (20261223000003) requires a password amr entry regardless of
+      // recency; recency is a separate, stricter check some functions layer on top. A non-recent
+      // session still needs the entry -- just with an old timestamp, not an absent one.
+      amr: [{ method: 'password', timestamp: Math.floor(Date.now() / 1000) - (recent ? 0 : 3600) }],
     })
   )},true);set local role authenticated;`
 const asUser = (user, source, recent = false) =>
@@ -75,7 +77,7 @@ for (const user of [admin, owner])
     `insert into auth.users(id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)values(${q(user)},'authenticated','authenticated',${q(user + '@example.invalid')},'x',now(),'{}','{}',now(),now());insert into auth.sessions(id,user_id,created_at,updated_at)values(${q(sessions.get(user))},${q(user)},now(),now())`
   )
 await sql(
-  `update public.users u set legal_acceptance_version=p.version,legal_acceptance_digest=p.digest,legal_acceptance_accepted_at=now() from public.legal_policy p where p.id and p.published and u.id in(${q(admin)},${q(owner)});update public.users set role='superadmin' where id=${q(admin)}`
+  `update public.users u set legal_acceptance_version=p.version,legal_acceptance_digest=p.digest,legal_acceptance_accepted_at=now() from public.legal_policy p where p.id and p.published and u.id in(${q(admin)},${q(owner)});update public.users set role='superadmin' where id=${q(admin)};insert into private.auth_onboarding_completed(user_id,completed_at,source)values(${q(admin)},now(),'legacy'),(${q(owner)},now(),'legacy')`
 )
 
 // One fresh, independent community per racing scenario -- prepare_commercial_promotion

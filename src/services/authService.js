@@ -2,21 +2,128 @@ import { supabase } from '../supabase/config'
 import { disableOfflineAccess } from './offline/bootstrap'
 import { isOfflineColdStartEnabled } from './offline/database'
 import { captchaOptions } from '../utils/authCaptcha'
+import { isNetworkError } from '../utils/registrationErrors'
 
 export async function registerUser(email, password, captchaToken) {
   const options = captchaOptions(captchaToken)
-  const { data, error } = await supabase.auth.signUp({ email, password, ...(options && { options }) })
+  let data
+  let error
+  try {
+    ;({ data, error } = await supabase.auth.signUp({ email, password, ...(options && { options }) }))
+  } catch (failure) {
+    if (isNetworkError(failure)) return { user: null, hasSession: false, outcome: 'request_uncertain' }
+    throw failure
+  }
   // Apenas um erro explícito permite identificar duplicidade. Uma resposta sem sessão
   // pode ser um cadastro pendente ou uma resposta ofuscada; não inspecione identities.
   if (error?.code === 'user_already_exists' || error?.code === 'email_exists') {
-    return { user: null, hasSession: false, outcome: 'duplicate' }
+    return { user: null, hasSession: false, outcome: 'verification_required' }
   }
+  if (isNetworkError(error)) return { user: null, hasSession: false, outcome: 'request_uncertain' }
   if (error) throw error
-  if (!data?.user) throw new Error('SIGNUP_RESPONSE_INCOMPLETE')
+  if (!data?.user) return { user: null, hasSession: false, outcome: 'request_uncertain' }
+  if (data.session) {
+    // Confirmação obrigatória não deveria emitir uma sessão no signUp. Não a
+    // promovemos para o app nem usamos seu UID para criar perfil.
+    try {
+      await signOutLocal()
+    } catch {
+      const failure = new Error('SIGNUP_UNEXPECTED_SESSION')
+      failure.code = 'SIGNUP_UNEXPECTED_SESSION'
+      throw failure
+    }
+    return { user: null, hasSession: false, outcome: 'unexpected_session' }
+  }
   return {
-    user: data.session ? { uid: data.user.id, email: data.user.email } : null,
-    hasSession: Boolean(data.session),
-    outcome: data.session ? 'authenticated' : 'ambiguous',
+    user: null,
+    hasSession: false,
+    outcome: 'verification_required',
+  }
+}
+
+export async function emailFirstSignupReady() {
+  const { data, error } = await supabase.rpc('auth_email_first_ready')
+  // Allows the P0 client to be deployed before the additive rollout migration.
+  if (error?.code === 'PGRST202' || error?.code === '42883') return false
+  if (error) throw error
+  return data === true
+}
+
+// Gerada só para satisfazer o signUp (GoTrue exige senha mesmo quando a UI pede o e-mail
+// primeiro); nunca é mostrada, logada ou reaproveitada -- a pessoa define a senha real depois
+// de confirmar o código, via syncEmailFirstPassword/signup-password-sync, que já substitui
+// qualquer senha anterior (inclusive esta) sem depender de conhecê-la.
+function randomThrowawaySignupPassword() {
+  const bytes = new Uint8Array(32)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+// CAUSA RAIZ (ver docs/releases/AUTH_RESTRUCTURING_FINAL_TECHNICAL_REPORT.md): o GoTrue não
+// consulta o claim de role do Custom Access Token Hook em seus próprios endpoints (PUT
+// /auth/v1/user, por exemplo) -- esse claim só é lido pelo PostgREST. A versão anterior usava
+// signInWithOtp (shouldCreateUser:true), que para um e-mail de conta EXISTENTE e já confirmada
+// autentica normalmente (é um login passwordless legítimo) e devolve uma sessão plenamente
+// capaz de chamar updateUser({password}) direto na API, sem depender do cliente -- provado em
+// ambiente real (GoTrue v2.197.0 + hook de produção): PUT /user respondeu 200 para essa sessão,
+// a senha antiga parou de autenticar (400) e a nova passou a autenticar (200). O cliente já
+// fazia logout imediato ao detectar essa sessão, mas isso não impede uma chamada direta à API
+// com o mesmo token. Comparado lado a lado, o OTP de recuperação legítima (type=recovery) e o
+// OTP de login nessa conta existente (type=email/magiclink) produzem o MESMO amr ({method:
+// "otp"}) e o MESMO role (auth_recovery) -- o hook não tem como distingui-los, então nenhuma
+// regra no hook poderia bloquear um sem bloquear o outro.
+//
+// Correção: nunca mais chamar signInWithOtp aqui. Reaproveita o signUp convencional (idêntico
+// ao registerUser do fluxo legado, já testado contra conta nova/existente/confirmada/pendente):
+// para um e-mail novo, cria a conta e envia o código de cadastro; para um e-mail já existente E
+// confirmado, o GoTrue responde com um objeto ofuscado sem sessão e sem enviar e-mail algum
+// (documentado e reproduzido neste projeto) -- nunca autentica a conta existente. A pessoa que
+// já tem conta não recebe nada deste pedido; a tela de confirmação já traz, sempre visível,
+// "Já tem uma conta? Entre ou recupere sua senha", que é como ela segue adiante.
+export async function requestEmailFirstSignup(email, captchaToken) {
+  const result = await registerUser(email, randomThrowawaySignupPassword(), captchaToken)
+  return result.outcome
+}
+
+export async function confirmEmailFirstOtp(email, token) {
+  const { data, error } = await supabase.auth.verifyOtp({ email, token, type: 'signup' })
+  if (error) throw error
+  const role = roleFromAccessToken(data?.session?.access_token || '')
+  if (role === 'auth_signup' && data?.user?.id) return { outcome: 'signup', uid: data.user.id }
+  // Defesa em profundidade: um código type=signup só deveria produzir role auth_signup (só
+  // existe um OTP de cadastro válido para uma conta nova ou pendente, nunca para uma conta já
+  // confirmada e completa). Se o hook algum dia classificar diferente, nunca usamos esta sessão
+  // -- nem complete_user_onboarding nem signup-password-sync aceitariam outra role de qualquer
+  // forma, mas o cliente também nunca deve tentar.
+  await logoutUser()
+  const failure = new Error('AUTH_SCOPE_UNAVAILABLE')
+  failure.code = 'AUTH_SCOPE_UNAVAILABLE'
+  throw failure
+}
+
+function roleFromAccessToken(token) {
+  try {
+    const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+    return JSON.parse(atob(payload)).role
+  } catch {
+    return null
+  }
+}
+
+export async function syncEmailFirstPassword(password) {
+  const { data, error } = await supabase.functions.invoke('signup-password-sync', {
+    body: { password },
+  })
+  if (error || data?.code !== 'PASSWORD_READY') {
+    // functions-js exposes non-2xx JSON through FunctionsHttpError.context,
+    // while `data` is null. Only this specific server response is actionable.
+    const response = error?.context
+    const details = response?.status === 422 ? await response.json().catch(() => null) : data
+    const code =
+      details?.code === 'PASSWORD_REUSE_DENIED' ? 'PASSWORD_REUSE_DENIED' : 'PASSWORD_SYNC_FAILED'
+    const failure = new Error(code)
+    failure.code = code
+    throw failure
   }
 }
 
@@ -28,14 +135,6 @@ export async function confirmSignupOtp(email, token) {
   const { data, error } = await supabase.auth.verifyOtp({ email, token, type: 'signup' })
   if (error) throw error
   return { uid: data.user.id, email: data.user.email }
-}
-
-// Sem equivalente exato do %DISPLAY_NAME% do template do Firebase (o template de
-// e-mail do Supabase não tem essa variável) — mantido só para não quebrar a chamada em
-// Register.jsx, gravando em user_metadata (não afeta nada mais no app hoje).
-export async function setDisplayName(_user, displayName) {
-  const { error } = await supabase.auth.updateUser({ data: { display_name: displayName } })
-  if (error) throw error
 }
 
 // Reenvia o código de confirmação de cadastro. Usada tanto na etapa "digite o código"
@@ -210,8 +309,7 @@ export async function updatePassword(password) {
 // vítima então se cadastrar normalmente com o MESMO e-mail (sem saber que já existe uma
 // tentativa pendente), o GoTrue confirma a conta da vítima mas MANTÉM a senha do atacante --
 // um segundo signUp para um e-mail ainda não confirmado nunca atualiza a senha, só reenvia o
-// código. LANÇA em caso de falha (ao contrário de endOtherSessions/logoutUser best-effort
-// deste arquivo): o chamador DEVE falhar de forma fechada, nunca conceder acesso sem
+// código. LANÇA em caso de falha: o chamador DEVE falhar de forma fechada, nunca conceder acesso sem
 // confirmar que a senha da conta é a que esta pessoa digitou agora (ver
 // confirmSignupAndSyncPassword). Testado também com secure_password_change=true: a sessão
 // recém-criada pelo verifyOtp já conta como "logado recentemente", sem bloqueio extra.
@@ -249,25 +347,7 @@ export async function confirmSignupAndSyncPassword(email, token, password) {
   return confirmed
 }
 
-// Usada por ConfirmEmail.jsx: ali não há NENHUMA senha conhecida (quem confirma pode ser a
-// vítima do mesmo cenário de hijacking acima, chegando por um caminho sem o formulário de
-// cadastro em memória). Por isso exige definir uma senha nova antes de qualquer acesso --
-// nunca reaproveita o que já estava na conta. endOtherSessions é best-effort (revoga sessões
-// de quem tiver cadastrado a conta antes, inclusive um possível atacante já logado);
-// logoutUser também não bloqueia o retorno -- o objetivo é sempre exigir um login explícito
-// com a senha nova a seguir, mas uma falha ao encerrar ESTA sessão não deve impedir a pessoa
-// de saber que a senha já foi trocada com sucesso.
-export async function setPasswordAfterConfirmation(password) {
-  await updatePassword(password)
-  await endOtherSessions()
-  await logoutUser().catch(() => {})
-}
-
-// Chamado depois de uma redefinição de senha bem-sucedida: revoga qualquer sessão que
-// alguém mais possa ter aberto com a senha antiga, sem encerrar esta (a sessão criada
-// agora pela própria recuperação). Best-effort de propósito -- diferente de
-// logoutAllDevices, uma falha aqui não desfaz a troca de senha, que já aconteceu.
-export async function endOtherSessions() {
+export async function revokeOtherSessionsRequired() {
   const { error } = await supabase.auth.signOut({ scope: 'others' })
-  if (error) console.warn('[Auth] endOtherSessions:', error)
+  if (error) throw error
 }
