@@ -8,6 +8,7 @@ import { refreshSyncStatus, setSyncUser } from '../services/offline/syncStatusSt
 import {
   failureReason,
   isConflict,
+  isDiscardable,
   isRecoverableSheetGap,
   listFailedMutations,
   resolveFailedMutation,
@@ -35,14 +36,18 @@ export function SyncStatus({ criticalOnly = false }) {
   useEffect(() => {
     if (!open || view.kind !== 'failed' || !userId) return undefined
     let active = true
-    listFailedMutations(userId).then((list) => active && setFailed(list))
+    listFailedMutations(userId)
+      .then((list) => active && setFailed(list))
+      .catch(() => {
+        if (active) setFailed([])
+      })
     return () => {
       active = false
     }
   }, [open, view.kind, view.failed, userId])
 
   if (!view.visible || (criticalOnly && view.kind !== 'failed')) return null
-  const showSyncButton = view.kind === 'pending' || view.kind === 'failed'
+  const showSyncButton = ['pending', 'failed', 'storage-error'].includes(view.kind)
 
   return (
     <div className={`sync-status sync-status-${view.kind}`} role="status" aria-live="polite">
@@ -85,23 +90,27 @@ export function SyncStatus({ criticalOnly = false }) {
                     >
                       Manter o meu
                     </Button>
-                    <Button
-                      size="small"
-                      variant="danger"
-                      onClick={() => resolveFailedMutation(userId, mutation, 'discard')}
-                    >
-                      Usar o do servidor
-                    </Button>
+                    {isDiscardable(mutation) && (
+                      <Button
+                        size="small"
+                        variant="danger"
+                        onClick={() => resolveFailedMutation(userId, mutation, 'discard')}
+                      >
+                        Usar o do servidor
+                      </Button>
+                    )}
                   </>
                 ) : isRecoverableSheetGap(mutation) ? (
                   <>
                     <Button
                       size="small"
-                      onClick={() => resolveFailedMutation(userId, mutation, 'recover-without-sheet')}
+                      onClick={() =>
+                        resolveFailedMutation(userId, mutation, 'recover-without-sheet')
+                      }
                     >
                       Salvar treino sem ficha
                     </Button>
-                    {confirmDiscardId === mutation.mutation_id ? (
+                    {!isDiscardable(mutation) ? null : confirmDiscardId === mutation.mutation_id ? (
                       <>
                         <span className="sync-status-discard-warning">
                           O registro local pode ser perdido.
@@ -144,13 +153,15 @@ export function SyncStatus({ criticalOnly = false }) {
                         Tentar de novo
                       </Button>
                     )}
-                    <Button
-                      size="small"
-                      variant="danger"
-                      onClick={() => resolveFailedMutation(userId, mutation, 'discard')}
-                    >
-                      Descartar
-                    </Button>
+                    {isDiscardable(mutation) && (
+                      <Button
+                        size="small"
+                        variant="danger"
+                        onClick={() => resolveFailedMutation(userId, mutation, 'discard')}
+                      >
+                        Descartar
+                      </Button>
+                    )}
                   </>
                 )}
               </span>

@@ -1,5 +1,6 @@
 import { attempt, iterate, request, withTransaction } from './database.js'
 import { STORES } from './schema.js'
+import { storedWorkout } from './workoutOrder.js'
 
 // Outbox: mutações de treino feitas OFFLINE (ou com a rede falhando) que ainda não foram confirmadas
 // pelo servidor. É TRABALHO DO USUÁRIO, não cache: nunca é apagada por logout, troca de conta,
@@ -134,6 +135,43 @@ function reset(mutation, now) {
   mutation.updated_at = iso(now)
 }
 
+const definitivelyRejected = (mutation) =>
+  mutation?.status === STATUS.failed && mutation.last_error?.code === 'INVALID_PAYLOAD'
+
+// last_attempt_at survives retry/reset and identifies legacy rows which may already have a receipt.
+// attempts alone is insufficient because retries can reset that counter.
+export const mayHaveBeenSent = (mutation) =>
+  Boolean(
+    mutation?.last_attempt_at || mutation?.status === STATUS.syncing || mutation?.attempts > 0
+  )
+
+const DEFINITIVE_REJECTIONS = new Set([
+  'INVALID_PAYLOAD',
+  'NOT_FOUND',
+  'EXERCISE_NOT_FOUND',
+  'TYPE_IMMUTABLE',
+  'SHEET_NOT_FOUND',
+  'SHEET_NOT_READY',
+  'SHEET_EXERCISE_UNAVAILABLE',
+  'SHEET_EXERCISE_MISMATCH',
+  'SHEET_ID_IMMUTABLE',
+  'CUSTOM_EXERCISES_DISABLED',
+  'LEGACY_EXERCISE_READ_ONLY',
+  'catalog_exercise_not_published',
+  'catalog_exercise_unavailable',
+])
+
+export const canDiscardMutation = (mutation) =>
+  Boolean(
+    mutation &&
+    ((mutation.status === STATUS.pending && !mayHaveBeenSent(mutation)) ||
+      (mutation.status === STATUS.failed &&
+        (!mayHaveBeenSent(mutation) ||
+          (mutation.last_error?.code === 'CONFLICT' && mutation.last_error.server_row) ||
+          mutation.last_error?.code === 'RECEIPT_CONTENT_CONFLICT' ||
+          DEFINITIVE_REJECTIONS.has(mutation.last_error?.code))))
+  )
+
 // Enfileira UMA mutação e aplica a mudança no registro local, na mesma transação, compactando com o
 // que já está pendente para o MESMO registro:
 //   create + update(s)            -> um create com o estado final
@@ -162,7 +200,10 @@ export async function enqueueWorkoutMutation(
       existing.sort((a, b) => a.seq - b.seq)
       const last = existing[existing.length - 1]
       const localRow = await request(workouts.get([userId, entityId]))
-      const open = last && last.status !== STATUS.syncing ? last : null
+      const open =
+        (last?.status === STATUS.pending && !mayHaveBeenSent(last)) || definitivelyRejected(last)
+          ? last
+          : null
 
       if (operation === OPERATIONS.create) {
         if (last) throw new Error('ENTITY_ALREADY_QUEUED')
@@ -176,13 +217,13 @@ export async function enqueueWorkoutMutation(
           dates: unionDates([payload.date], [localRow?.date]),
         })
         outbox.put(mutation)
-        workouts.put(buildLocalRow(userId, entityId, payload, localRow, now))
+        workouts.put(storedWorkout(buildLocalRow(userId, entityId, payload, localRow, now)))
         return { mutation_id: mutation.mutation_id, compacted: null }
       }
 
       if (operation === OPERATIONS.update) {
         if (last?.operation === OPERATIONS.delete) throw new Error('ENTITY_DELETED')
-        workouts.put(buildLocalRow(userId, entityId, payload, localRow, now))
+        workouts.put(storedWorkout(buildLocalRow(userId, entityId, payload, localRow, now)))
         if (open) {
           // create+update vira create com o estado final; update+update vira o último update.
           open.payload =
@@ -190,11 +231,12 @@ export async function enqueueWorkoutMutation(
               ? { ...payload, sheet_id: open.payload.sheet_id }
               : payload
           open.dates = unionDates(open.dates ?? [], [payload.date], [localRow?.date])
+          if (definitivelyRejected(open)) open.last_attempt_at = null
           reset(open, now)
           outbox.put(open)
           return { mutation_id: open.mutation_id, compacted: 'merged' }
         }
-        const base = baseUpdatedAt ?? (last ? null : (localRow?.updated_at ?? null))
+        const base = last ? null : (baseUpdatedAt ?? localRow?.updated_at ?? null)
         const mutation = newMutation({
           userId,
           seq: await nextSeq(outbox, userId),
@@ -222,11 +264,12 @@ export async function enqueueWorkoutMutation(
         open.operation = OPERATIONS.delete
         open.payload = null
         open.dates = unionDates(open.dates ?? [], [localRow?.date])
+        if (definitivelyRejected(open)) open.last_attempt_at = null
         reset(open, now)
         outbox.put(open)
         return { mutation_id: open.mutation_id, compacted: 'replaced' }
       }
-      const base = baseUpdatedAt ?? (last ? null : (localRow?.updated_at ?? null))
+      const base = last ? null : (baseUpdatedAt ?? localRow?.updated_at ?? null)
       const mutation = newMutation({
         userId,
         seq: await nextSeq(outbox, userId),
@@ -243,7 +286,7 @@ export async function enqueueWorkoutMutation(
   )
 }
 
-// ---- Leitura (nunca lança: sem banco = sem pendências conhecidas) --------------------------------------
+// ---- Leitura: variantes tolerantes servem UI auxiliar; decisões críticas usam as estritas -----
 
 export function listMutations(userId) {
   if (!userId) return Promise.resolve([])
@@ -254,8 +297,13 @@ export function listMutations(userId) {
   )
 }
 
-export async function getOutboxSummary(userId, now = Date.now()) {
-  const all = await listMutations(userId)
+// Critical reads must not turn a failed IndexedDB transaction into an empty queue.
+export function listMutationsStrict(userId) {
+  if (!userId) throw new Error('OUTBOX_USER_REQUIRED')
+  return withTransaction([STORES.outbox], 'readonly', ({ outbox }) => mutationsOf(outbox, userId))
+}
+
+function summarizeMutations(all, now) {
   const summary = {
     total: all.length,
     pending: 0,
@@ -279,6 +327,14 @@ export async function getOutboxSummary(userId, now = Date.now()) {
   return summary
 }
 
+export async function getOutboxSummary(userId, now = Date.now()) {
+  return summarizeMutations(await listMutations(userId), now)
+}
+
+export async function getOutboxSummaryStrict(userId, now = Date.now()) {
+  return summarizeMutations(await listMutationsStrict(userId), now)
+}
+
 export function hasPendingMutation(userId, entityId) {
   if (!userId || !entityId) return Promise.resolve(false)
   return attempt(
@@ -291,6 +347,16 @@ export function hasPendingMutation(userId, entityId) {
           (await request(outbox.index('byUserEntity').count([userId, entityId]))) > 0
       ),
     false
+  )
+}
+
+export function hasPendingMutationStrict(userId, entityId) {
+  if (!userId || !entityId) throw new Error('OUTBOX_ENTITY_REQUIRED')
+  return withTransaction(
+    [STORES.outbox],
+    'readonly',
+    async ({ outbox }) =>
+      (await request(outbox.index('byUserEntity').count([userId, entityId]))) > 0
   )
 }
 
@@ -307,6 +373,7 @@ export function recoverStaleSyncing(userId, now = Date.now(), random = Math.rand
     for (const mutation of await mutationsOf(outbox, userId)) {
       if (mutation.status !== STATUS.syncing) continue
       mutation.updated_at = iso(now)
+      mutation.last_attempt_at ??= iso(now)
       if (mutation.attempts >= MAX_ATTEMPTS) {
         mutation.status = STATUS.failed
         mutation.next_attempt_at = null
@@ -352,6 +419,7 @@ export function claimNextBatch(
       mutation.updated_at = iso(now)
       outbox.put(mutation)
       batch.push(mutation)
+      blocked.add(mutation.entity_id)
     }
     return batch
   })
@@ -378,15 +446,17 @@ export function completeMutation(userId, mutation, result, now = Date.now()) {
       if (mutation.operation === OPERATIONS.delete) return
       const row = result?.row
       if (row && row.user_id === userId) {
-        if (later.length === 0) workouts.put(row)
+        if (later.length === 0) workouts.put(storedWorkout(row))
         else {
           const local = await request(workouts.get([userId, mutation.entity_id]))
           if (local)
-            workouts.put({
-              ...local,
-              created_at: row.created_at,
-              updated_at: serverUpdatedAt ?? local.updated_at,
-            })
+            workouts.put(
+              storedWorkout({
+                ...local,
+                created_at: row.created_at,
+                updated_at: serverUpdatedAt ?? local.updated_at,
+              })
+            )
         }
       }
     }
@@ -464,15 +534,40 @@ export function retryFailed(userId, { now = Date.now() } = {}) {
 // "Manter o meu": reenvia a mudança local usando a versão ATUAL do servidor como base (o usuário viu o
 // conflito e decidiu sobrescrever).
 export function keepLocalAfterConflict(userId, mutationId, { now = Date.now() } = {}) {
-  return withTransaction([STORES.outbox], 'readwrite', async ({ outbox }) => {
-    const mutation = await request(outbox.get(mutationId))
-    if (!mutation || mutation.user_id !== userId || mutation.status !== STATUS.failed) return false
-    const serverRow = mutation.last_error?.server_row
-    if (serverRow?.updated_at) mutation.base_updated_at = serverRow.updated_at
-    reset(mutation, now)
-    outbox.put(mutation)
-    return true
-  })
+  return withTransaction(
+    [STORES.outbox, STORES.workouts],
+    'readwrite',
+    async ({ outbox, workouts }) => {
+      const mutation = await request(outbox.get(mutationId))
+      if (
+        !mutation ||
+        mutation.user_id !== userId ||
+        mutation.status !== STATUS.failed ||
+        !['CONFLICT', 'RECEIPT_CONTENT_CONFLICT'].includes(mutation.last_error?.code)
+      )
+        return false
+      const serverRow = mutation.last_error?.server_row
+      if (mutation.last_error.code === 'RECEIPT_CONTENT_CONFLICT') {
+        if ((serverRow && !serverRow.updated_at) || (!serverRow && !mutation.payload)) return false
+        // A identidade anterior já tem recibo. A edição escolhida pelo usuário ganha uma nova.
+        outbox.delete(mutationId)
+        mutation.mutation_id = globalThis.crypto.randomUUID()
+        mutation.last_attempt_at = null
+        if (!serverRow) {
+          const local = await request(workouts.get([userId, mutation.entity_id]))
+          mutation.operation = OPERATIONS.create
+          mutation.payload = {
+            ...mutation.payload,
+            ...(local?.sheet_id ? { sheet_id: local.sheet_id } : {}),
+          }
+        }
+      } else if (!serverRow?.updated_at) return false
+      mutation.base_updated_at = serverRow?.updated_at ?? null
+      reset(mutation, now)
+      outbox.put(mutation)
+      return true
+    }
+  )
 }
 
 // "Salvar treino sem ficha": a ficha que esta criação referenciava foi excluída definitivamente em
@@ -506,13 +601,32 @@ export function discardMutation(userId, mutationId) {
     'readwrite',
     async ({ outbox, workouts }) => {
       const mutation = await request(outbox.get(mutationId))
-      if (!mutation || mutation.user_id !== userId) return false
+      if (!mutation || mutation.user_id !== userId || !canDiscardMutation(mutation)) return false
+      const later = (
+        await request(outbox.index('byUserEntity').getAll([userId, mutation.entity_id]))
+      )
+        .filter((candidate) => candidate.seq > mutation.seq)
+        .sort((a, b) => a.seq - b.seq)
+      if (
+        later.length > 0 &&
+        (mutation.operation === OPERATIONS.create ||
+          mutation.last_error?.code === 'RECEIPT_CONTENT_CONFLICT') &&
+        !mutation.last_error?.server_row
+      )
+        return false // no confirmed server row to rebase the dependent edit onto
       outbox.delete(mutation.mutation_id)
       const serverRow = mutation.last_error?.server_row
-      if (serverRow && serverRow.user_id === userId) workouts.put(serverRow)
+      if (later.length > 0) {
+        if (serverRow?.updated_at) {
+          later[0].base_updated_at = serverRow.updated_at
+          outbox.put(later[0])
+        }
+        return true // preserve the latest local edit until its own ACK
+      }
+      if (serverRow && serverRow.user_id === userId) workouts.put(storedWorkout(serverRow))
       else if (
         mutation.operation === OPERATIONS.create ||
-        mutation.last_error?.code === 'NOT_FOUND'
+        ['NOT_FOUND', 'RECEIPT_CONTENT_CONFLICT'].includes(mutation.last_error?.code)
       ) {
         workouts.delete([userId, mutation.entity_id])
       }

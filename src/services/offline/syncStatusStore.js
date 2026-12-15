@@ -1,4 +1,4 @@
-import { getOutboxSummary } from './outbox.js'
+import { getOutboxSummaryStrict } from './outbox.js'
 import { publishPendingCount } from './pendingNotice.js'
 
 // Estado de sincronização para a UI (SyncStatus). Store externo mínimo (subscribe/getSnapshot), sem
@@ -15,6 +15,7 @@ function initialState() {
     syncing: false,
     pending: 0, // aguardando envio (inclui o que está sendo enviado)
     failed: 0, // precisam de atenção
+    storageError: false,
     justSynced: false,
     lastSyncedAt: null,
   }
@@ -38,7 +39,7 @@ export function subscribeSync(listener) {
 export const setSyncUser = (userId) => {
   if (state.userId !== userId) {
     publishPendingCount(0) // a contagem é do usuário atual: nunca mostra a de outra conta
-    set({ userId, pending: 0, failed: 0, justSynced: false })
+    set({ userId, pending: 0, failed: 0, storageError: false, justSynced: false })
   }
 }
 export const setOnline = (online) => set({ online })
@@ -46,17 +47,25 @@ export const setSaving = (saving) => set({ saving })
 export const setSyncing = (syncing) => set({ syncing })
 
 export function markSynced() {
+  if (state.storageError || state.pending > 0 || state.failed > 0) return
   clearTimeout(syncedTimer)
   set({ justSynced: true, lastSyncedAt: Date.now() })
   syncedTimer = setTimeout(() => set({ justSynced: false }), SYNCED_FLASH_MS)
 }
 
 export async function refreshSyncStatus(userId = state.userId) {
-  if (!userId) return
-  const summary = await getOutboxSummary(userId)
-  if (userId !== state.userId) return
-  set({ pending: summary.pending + summary.syncing, failed: summary.failed })
+  if (!userId) return false
+  let summary
+  try {
+    summary = await getOutboxSummaryStrict(userId)
+  } catch {
+    if (userId === state.userId) set({ storageError: true, justSynced: false })
+    return false
+  }
+  if (userId !== state.userId) return false
+  set({ pending: summary.pending + summary.syncing, failed: summary.failed, storageError: false })
   publishPendingCount(summary.total)
+  return true
 }
 
 export function resetSyncStatusForTests() {
@@ -71,11 +80,18 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
 // Texto e tipo do indicador. Função PURA (testável): nada de detalhes técnicos para o usuário comum e
 // nada de modal. `visible:false` = não mostrar nada (o estado normal, quando está tudo em dia).
 export function describeSyncStatus(snapshot, { writeEnabled }) {
-  const { saving, syncing, online, pending, failed, justSynced } = snapshot
+  const { saving, syncing, online, pending, failed, justSynced, storageError } = snapshot
   if (!writeEnabled && pending === 0 && failed === 0)
     return { visible: false, kind: 'hidden', text: '' }
   if (saving) return { visible: true, kind: 'saving', text: 'Salvando neste aparelho…' }
   if (syncing) return { visible: true, kind: 'syncing', text: 'Sincronizando…', pending }
+  if (storageError)
+    return {
+      visible: true,
+      kind: 'storage-error',
+      text: 'Não foi possível verificar os registros deste aparelho',
+      canSync: online,
+    }
   if (failed > 0) {
     return {
       visible: true,

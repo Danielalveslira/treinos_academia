@@ -12,7 +12,7 @@ import { Blankslate } from '@primer/react/experimental'
 import { PlayIcon, PulseIcon } from '@primer/octicons-react'
 import { useWorkouts } from '../hooks/useWorkouts'
 import { listWorkoutsPage } from '../services/workoutsService'
-import { hasPendingMutation } from '../services/offline/outbox.js'
+import { hasPendingMutationStrict } from '../services/offline/outbox.js'
 import { useToast } from '../hooks/useToast'
 import { WorkoutForm } from '../components/WorkoutForm'
 import { clearStoredRest } from '../utils/restTimer'
@@ -131,22 +131,21 @@ function WorkoutSession({ sheetScope }) {
       endDate: day,
       pageSize: 500,
       localOnly: offlineLocal,
-    }).then(
-      async ({ items }) => {
+    })
+      .then(async ({ items }) => {
         const rows = await Promise.all(
           items
             .filter((row) => row.sheetId === sheetScope.id)
             .map(async (row) => ({
               ...row,
-              pendingSync: await hasPendingMutation(user.uid, row.id),
+              pendingSync: await hasPendingMutationStrict(user.uid, row.id),
             }))
         )
         if (active) setResume({ loading: false, rows })
-      },
-      (error) => {
+      })
+      .catch((error) => {
         if (active) setResume({ loading: false, rows: [], error })
-      }
-    )
+      })
     return () => {
       active = false
     }

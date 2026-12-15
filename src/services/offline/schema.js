@@ -1,3 +1,5 @@
+import { storedWorkout } from './workoutOrder.js'
+
 // Schema do banco local do Evolutus (IndexedDB). O número da versão é controlado SÓ por
 // MIGRATIONS (nunca pelo hash do build): adicionar uma versão = acrescentar uma função ao fim
 // do array. Migrations existentes nunca são editadas -- um aparelho pode estar em qualquer
@@ -74,6 +76,17 @@ export const MIGRATIONS = [
   // v3 -- cold start offline (Fase 4): bootstrap local por usuário. Só ADICIONA uma store.
   (db) => {
     db.createObjectStore(STORES.offlineBootstrap, { keyPath: 'user_id' })
+  },
+  // v4 -- chave completa do histórico. Mantém o índice anterior para abas antigas até fecharem.
+  (db, transaction) => {
+    const workouts = transaction.objectStore(STORES.workouts)
+    workouts.createIndex('byUserDateV2', ['user_id', 'date', 'sort_created_at', 'id'])
+    const cursor = workouts.openCursor()
+    cursor.onsuccess = () => {
+      if (!cursor.result) return
+      cursor.result.update(storedWorkout(cursor.result.value))
+      cursor.result.continue()
+    }
   },
 ]
 

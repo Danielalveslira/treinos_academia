@@ -624,8 +624,12 @@ test('CRÍTICO: INSERT confirmado + timeout e o usuário EDITA em seguida: a edi
   await withShortTimeout(() => on.workouts.createWorkout(A, form('70')))
   await settle() // 1ª tentativa de sync em segundo plano falha (RPC fora do ar)
   respond.fn = null
-  const edited = await on.workouts.updateWorkout(A, state.id, form('95')) // há pendência: compacta no create
-  assert.equal(edited.compacted, 'merged')
+  const edited = await on.workouts.updateWorkout(A, state.id, form('95'))
+  assert.equal(edited.compacted, null) // o RPC anterior pode ter chegado: a edição usa outro mutation_id
+  assert.deepEqual(
+    (await on.outbox.listMutations(A)).map((m) => m.operation),
+    ['workout.create', 'workout.update']
+  )
   await settle()
   respond.rpcDown = false
   assert.equal((await on.scheduler.requestSync('online', { force: true })).status, 'synced')

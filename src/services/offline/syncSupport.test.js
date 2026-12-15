@@ -14,7 +14,7 @@ import {
   refreshSyncStatus,
   subscribeSync,
 } from './syncStatusStore.js'
-import { freshDatabase } from './testSupport.js'
+import { freshDatabase, withoutIndexedDb } from './testSupport.js'
 import {
   OPERATIONS,
   enqueueWorkoutMutation,
@@ -211,6 +211,23 @@ test('SyncStatus com a flag de escrita DESLIGADA: nada aparece (nem offline), a 
   assert.equal(describeSyncStatus(snap({ saving: true }), off).visible, false)
   assert.equal(describeSyncStatus(snap({ justSynced: true }), off).visible, false)
   assert.equal(describeSyncStatus(snap({ pending: 2 }), off).visible, true) // rollback: a fila existente continua visível
+})
+
+test('falha na leitura da outbox mantém o estado desconhecido e impede confirmação visual', async () => {
+  setSyncUser('user-a')
+  const restore = withoutIndexedDb()
+  try {
+    assert.equal(await refreshSyncStatus('user-a'), false)
+    assert.equal(getSyncSnapshot().storageError, true)
+    markSynced()
+    assert.equal(getSyncSnapshot().lastSyncedAt, null)
+    assert.equal(
+      describeSyncStatus(getSyncSnapshot(), { writeEnabled: true }).kind,
+      'storage-error'
+    )
+  } finally {
+    restore()
+  }
 })
 
 // ------------------------------------------------------------------------- store: salvo -> sincronizando -> sincronizado

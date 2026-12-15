@@ -3,6 +3,7 @@ import { normalizeWorkout } from '../utils/workoutSets'
 import { validateWorkout, hasErrors } from '../utils/validators'
 import { invalidateWorkoutCache } from '../utils/pageCache'
 import { businessDayKeyDaysAgo } from '../utils/businessDate'
+import { cursorFromWorkout, validWorkoutCursor } from './offline/workoutOrder.js'
 import { readThrough } from './offline/readThrough.js'
 import {
   cacheWorkoutRow,
@@ -12,7 +13,8 @@ import {
   readCachedWorkouts,
   recordWorkoutsPage,
 } from './offline/historyCache.js'
-import { OPERATIONS, buildLocalRow, hasPendingMutation } from './offline/outbox.js'
+import { OPERATIONS, buildLocalRow, hasPendingMutationStrict } from './offline/outbox.js'
+import { isOfflineWriteEnabled } from './offline/database.js'
 import {
   WRITE_TIMEOUT_MS,
   browserSaysOffline,
@@ -23,6 +25,12 @@ import {
 } from './offline/localWrites.js'
 
 const RECENT_PAGE_SIZE = 20
+
+function hasQueuedWorkoutWrite(userId, workoutId) {
+  // Sem a API e com escrita offline desligada, este navegador não possui outbox.
+  if (!globalThis.indexedDB && !isOfflineWriteEnabled(undefined, userId)) return false
+  return hasPendingMutationStrict(userId, workoutId)
+}
 
 // O restante do app (toDate/millisOf em calculations.js, greeting.js, expiry.js) lê
 // datas via `new Date(value)`, e "meio-dia sem timezone" é o que garante que o dia
@@ -87,8 +95,8 @@ function workoutPayload(workout) {
   }
 }
 
-// cursor é opaco pro resto do app (useWorkouts.js só guarda e devolve) — aqui é um par
-// (date, created_at) usado para paginação por keyset. Com `date` como coluna real (não
+// cursor é opaco pro resto do app (useWorkouts.js só guarda e devolve) — aqui é a chave
+// (date, created_at, id) usada para paginação por keyset. Com `date` como coluna real (não
 // mais um timestamp fixado ao meio-dia), o próprio ORDER BY já mantém os registros do
 // mesmo dia juntos e na ordem certa, sem precisar de nenhuma lógica extra de "buscar o
 // resto do dia".
@@ -97,6 +105,8 @@ export function listWorkoutsPage(
   { exerciseId, startDate, endDate, cursor, pageSize = RECENT_PAGE_SIZE, localOnly = false } = {}
 ) {
   const filters = { exerciseId, startDate, endDate }
+  const restarted = Boolean(cursor && !validWorkoutCursor(cursor))
+  const safeCursor = restarted ? null : cursor
   let rows = []
   return readThrough({
     label: 'workouts-page',
@@ -108,14 +118,15 @@ export function listWorkoutsPage(
         .eq('user_id', userId)
         .order('date', { ascending: false })
         .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
         .limit(pageSize)
 
       if (exerciseId) q = q.eq('exercise_id', exerciseId)
       if (startDate) q = q.gte('date', startDate)
       if (endDate) q = q.lte('date', endDate)
-      if (cursor) {
+      if (safeCursor) {
         q = q.or(
-          `date.lt.${cursor.date},and(date.eq.${cursor.date},created_at.lt.${cursor.createdAt})`
+          `date.lt.${safeCursor.date},and(date.eq.${safeCursor.date},created_at.lt.${safeCursor.createdAt}),and(date.eq.${safeCursor.date},created_at.eq.${safeCursor.createdAt},id.lt.${safeCursor.id})`
         )
       }
 
@@ -125,17 +136,26 @@ export function listWorkoutsPage(
 
       const last = data[data.length - 1]
       // Servidor + o que foi salvo offline e ainda não sincronizou (nunca some da tela).
-      const view = await overlayPendingWorkouts(userId, data, { filters, cursor, limit: pageSize })
+      const view = await overlayPendingWorkouts(userId, data, {
+        filters,
+        cursor: safeCursor,
+        limit: pageSize,
+      })
       return {
         items: view.map(toDoc),
-        nextCursor:
-          data.length === pageSize ? { date: last.date, createdAt: last.created_at } : null,
+        nextCursor: data.length === pageSize ? cursorFromWorkout(last) : null,
+        restarted,
       }
     },
-    persist: () => recordWorkoutsPage(userId, rows, { filters, cursor, limit: pageSize }),
+    persist: () =>
+      recordWorkoutsPage(userId, rows, { filters, cursor: safeCursor, limit: pageSize }),
     local: async () => {
-      const page = await readCachedWorkouts(userId, { filters, cursor, limit: pageSize })
-      return page && { items: page.rows.map(toDoc), nextCursor: page.nextCursor }
+      const page = await readCachedWorkouts(userId, {
+        filters,
+        cursor: safeCursor,
+        limit: pageSize,
+      })
+      return page && { items: page.rows.map(toDoc), nextCursor: page.nextCursor, restarted }
     },
   })
 }
@@ -164,6 +184,7 @@ export function listWorkoutsForExercise(
         .eq('exercise_id', exerciseId)
         .order('date', { ascending: false })
         .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
         .limit(pageSize)
       if (error) throw error
       rows = data
@@ -277,7 +298,7 @@ export async function updateWorkout(userId, workoutId, workout) {
   }
   // Com mutação pendente para o mesmo registro o servidor pode nem conhecê-lo ainda: a edição entra
   // na fila (compactada com a pendente), nunca vai direto.
-  if (!browserSaysOffline() && !(await hasPendingMutation(userId, workoutId))) {
+  if (!browserSaysOffline() && !(await hasQueuedWorkoutWrite(userId, workoutId))) {
     const signal = writeSignal()
     try {
       const { data, error } = await supabase
@@ -320,7 +341,7 @@ export async function deleteWorkout(userId, workoutId) {
     forgetCachedWorkout(userId, workoutId)
     return syncedResult(null)
   }
-  if (!browserSaysOffline() && !(await hasPendingMutation(userId, workoutId))) {
+  if (!browserSaysOffline() && !(await hasQueuedWorkoutWrite(userId, workoutId))) {
     const signal = writeSignal()
     try {
       const { error } = await supabase

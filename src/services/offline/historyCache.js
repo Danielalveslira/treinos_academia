@@ -2,6 +2,15 @@ import { attempt, iterate, request, withTransaction } from './database.js'
 import { STORES, userMetaKey } from './schema.js'
 import { OPERATIONS, pendingEntityIds } from './outbox.js'
 import { businessDayKeyDaysAgo } from '../../utils/businessDate.js'
+import {
+  compareWorkoutKeys,
+  compareWorkoutsDescending,
+  cursorFromWorkout,
+  publicWorkout,
+  storedWorkout,
+  timestampMicros,
+  validWorkoutCursor,
+} from './workoutOrder.js'
 
 // Cache LOCAL do histórico RECENTE de public.workouts (uma linha por exercício por dia; séries em
 // set_details jsonb; dia em `date`). Dado PRIVADO: chave primária [user_id, id], toda leitura e
@@ -21,14 +30,6 @@ export const MAX_AGE_DAYS = 400
 const SYNCED_AT = 'workouts:syncedAt'
 const KEY_MIN = ''
 const KEY_MAX = '￿'
-
-// Mesma ordem do servidor: date desc, created_at desc (strings ISO: a ordem lexicográfica é a
-// cronológica). cursor/limite do serviço seguem keyset estrito: key < cursor.
-function compareDesc(a, b) {
-  if (a.date !== b.date) return a.date < b.date ? 1 : -1
-  if (a.created_at !== b.created_at) return a.created_at < b.created_at ? 1 : -1
-  return 0
-}
 
 function matchesFilters(row, { exerciseId, startDate, endDate } = {}) {
   return (
@@ -55,8 +56,18 @@ function cutoffDate(now) {
 
 const byUserDateRange = (userId, lower, upper, lowerOpen = false, upperOpen = false) =>
   IDBKeyRange.bound(
-    [userId, lower?.date ?? KEY_MIN, lower?.created_at ?? KEY_MIN],
-    [userId, upper?.date ?? KEY_MAX, upper?.created_at ?? KEY_MAX],
+    [
+      userId,
+      lower?.date ?? KEY_MIN,
+      lower ? timestampMicros(lower.created_at) : -Number.MAX_SAFE_INTEGER,
+      lower?.id ?? KEY_MIN,
+    ],
+    [
+      userId,
+      upper?.date ?? KEY_MAX,
+      upper ? timestampMicros(upper.created_at) : Number.MAX_SAFE_INTEGER,
+      upper?.id ?? KEY_MAX,
+    ],
     lowerOpen,
     upperOpen
   )
@@ -86,11 +97,14 @@ export function recordWorkoutsPage(
           // Registros com mutação pendente são do usuário e o servidor ainda não os conhece (ou os
           // conhece defasados): leituras do servidor nunca os sobrescrevem, apagam nem podam.
           const pending = await pendingEntityIds(outbox, userId)
-          const index = workouts.index('byUserDate')
+          const index = workouts.index('byUserDateV2')
           // Reconciliação: só o trecho que a página de fato cobre. Página cheia => do último item
           // (exclusivo) até o cursor; página incompleta => tudo abaixo do cursor.
           const lower = full && last ? last : null
-          const upper = cursor ? { date: cursor.date, created_at: cursor.createdAt } : null
+          const upper =
+            cursor && validWorkoutCursor(cursor)
+              ? { date: cursor.date, created_at: cursor.createdAt, id: cursor.id }
+              : null
           const range = byUserDateRange(userId, lower, upper, Boolean(lower), Boolean(upper))
           await iterate(index, range, 'next', (cursorRow) => {
             const row = cursorRow.value
@@ -98,7 +112,7 @@ export function recordWorkoutsPage(
               cursorRow.delete()
             }
           })
-          for (const row of valid) if (!pending.has(row.id)) workouts.put(row)
+          for (const row of valid) if (!pending.has(row.id)) workouts.put(storedWorkout(row))
           await prune(workouts, userId, now, pending)
           syncMeta.put({ key: userMetaKey(userId, SYNCED_AT), value: now })
         }
@@ -110,11 +124,17 @@ export function recordWorkoutsPage(
 }
 
 async function prune(workouts, userId, now, pending = new Set()) {
-  const index = workouts.index('byUserDate')
+  const index = workouts.index('byUserDateV2')
   // Velhas demais.
   await iterate(
     index,
-    byUserDateRange(userId, null, { date: cutoffDate(now), created_at: KEY_MIN }, false, true),
+    byUserDateRange(
+      userId,
+      null,
+      { date: cutoffDate(now), created_at: '', id: KEY_MIN },
+      false,
+      true
+    ),
     'next',
     (c) => {
       if (!pending.has(c.value.id)) c.delete()
@@ -144,7 +164,7 @@ export function cacheWorkoutRow(userId, row, now = Date.now()) {
           const pending = await pendingEntityIds(outbox, userId)
           // Resposta do servidor a uma gravação ONLINE: é a verdade, exceto se ainda há mutação local
           // pendente para o mesmo registro (então o estado local desejado prevalece até o ACK).
-          if (!pending.has(row.id)) workouts.put(row)
+          if (!pending.has(row.id)) workouts.put(storedWorkout(row))
           await prune(workouts, userId, now, pending)
         }
       )
@@ -187,25 +207,28 @@ export function readCachedWorkouts(userId, { filters = {}, cursor = null, limit 
           // outbox ainda carrega é trabalho dele e continua legível (senão sumiria da tela offline).
           const pending = synced ? null : await pendingEntityIds(outbox, userId)
           if (!synced && pending.size === 0) return undefined
-          const upper = cursor ? { date: cursor.date, created_at: cursor.createdAt } : null
+          const upper =
+            cursor && validWorkoutCursor(cursor)
+              ? { date: cursor.date, created_at: cursor.createdAt, id: cursor.id }
+              : null
           const range = byUserDateRange(userId, null, upper, false, Boolean(upper))
           const rows = []
           let hasMore = false
-          await iterate(workouts.index('byUserDate'), range, 'prev', (c) => {
+          await iterate(workouts.index('byUserDateV2'), range, 'prev', (c) => {
             if (pending && !pending.has(c.value.id)) return true
             if (!matchesFilters(c.value, filters)) return true
             if (rows.length === limit) {
               hasMore = true
               return false
             }
-            rows.push(c.value)
+            rows.push(publicWorkout(c.value))
             return true
           })
-          rows.sort(compareDesc)
+          rows.sort(compareWorkoutsDescending)
           const last = rows[rows.length - 1]
           return {
             rows,
-            nextCursor: hasMore && last ? { date: last.date, createdAt: last.created_at } : null,
+            nextCursor: hasMore && last ? cursorFromWorkout(last) : null,
           }
         }
       ),
@@ -221,7 +244,7 @@ export function readCachedWorkoutRow(userId, workoutId) {
     'history:row-read',
     () =>
       withTransaction([STORES.workouts], 'readonly', ({ workouts }) =>
-        request(workouts.get([userId, workoutId]))
+        request(workouts.get([userId, workoutId])).then(publicWorkout)
       ),
     undefined
   )
@@ -267,21 +290,28 @@ export async function overlayPendingWorkouts(
           )
           const full = rows.length >= limit
           const lastServer = rows.length ? rows[rows.length - 1] : null
-          const keyOf = (row) => [row.date, row.created_at]
-          const above = (a, b) => (a[0] !== b[0] ? a[0] > b[0] : a[1] > b[1])
+          const cursorRow =
+            cursor && validWorkoutCursor(cursor)
+              ? { date: cursor.date, created_at: cursor.createdAt, id: cursor.id }
+              : null
           for (const id of touched) {
-            const local = await request(workouts.get([userId, id]))
+            const local = publicWorkout(await request(workouts.get([userId, id])))
             if (!local || !matchesFilters(local, filters)) {
-              // Editado para fora dos filtros: some desta consulta.
-              if (local) byId.delete(id)
+              // Exclusão local ou edição para fora dos filtros: some desta consulta.
+              byId.delete(id)
               continue
             }
-            if (cursor && !above([cursor.date, cursor.createdAt], keyOf(local))) continue
-            if (full && lastServer && !above(keyOf(local), keyOf(lastServer)) && !byId.has(id))
+            if (cursorRow && compareWorkoutKeys(local, cursorRow) >= 0) {
+              byId.delete(id)
               continue
+            }
+            if (full && lastServer && compareWorkoutKeys(local, lastServer) < 0) {
+              byId.delete(id)
+              continue
+            }
             byId.set(id, local)
           }
-          return [...byId.values()].sort(compareDesc)
+          return [...byId.values()].sort(compareWorkoutsDescending)
         }
       ),
     rows

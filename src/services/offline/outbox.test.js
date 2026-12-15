@@ -5,6 +5,7 @@ import { closeDatabase } from './database.js'
 import {
   MAX_ATTEMPTS,
   buildLocalRow,
+  canDiscardMutation,
   OPERATIONS,
   STATUS,
   backoffDelayMs,
@@ -507,6 +508,44 @@ test('descartar um create que nunca chegou ao servidor remove o registro local; 
   assert.deepEqual(await rawAll('workouts'), [])
 })
 
+test('criação que pode ter chegado ao servidor não é cancelada nem descartada por engano', async () => {
+  await enqueue(A, OPERATIONS.create, E1, strength(80))
+  const [claimed] = await claimNextBatch(A, { now: NOW })
+  await releaseMutations(A, [claimed.mutation_id], { now: NOW })
+  await enqueue(A, OPERATIONS.delete, E1, null)
+  const [create, remove] = await mutationsOf(A)
+  assert.equal(create.mutation_id, claimed.mutation_id)
+  assert.equal(create.operation, OPERATIONS.create)
+  assert.equal(remove.operation, OPERATIONS.delete)
+  await failMutation(A, create.mutation_id, { code: 'RETRY_LIMIT' }, NOW)
+  const [uncertain] = await mutationsOf(A)
+  assert.equal(canDiscardMutation(uncertain), false)
+  assert.equal(await discardMutation(A, uncertain.mutation_id), false)
+  assert.equal((await mutationsOf(A)).length, 2)
+})
+
+test('descartar um conflito com edição dependente preserva a edição e usa a versão escolhida', async () => {
+  const original = workoutRow({ id: E1, updated_at: 'v1' })
+  await recordWorkoutsPage(A, [original], { now: NOW })
+  await enqueue(A, OPERATIONS.update, E1, strength(90), { baseUpdatedAt: 'v1' })
+  const [first] = await claimNextBatch(A, { now: NOW })
+  await enqueue(A, OPERATIONS.update, E1, strength(95))
+  await failMutation(
+    A,
+    first.mutation_id,
+    {
+      code: 'CONFLICT',
+      serverRow: workoutRow({ id: E1, updated_at: 'v2', set_details: [{ weight: 70, reps: 10 }] }),
+    },
+    NOW
+  )
+  assert.equal(await discardMutation(A, first.mutation_id), true)
+  const [next] = await mutationsOf(A)
+  assert.equal(next.base_updated_at, 'v2')
+  assert.equal(next.payload.set_details[0].weight, 95)
+  assert.equal((await readCachedWorkouts(A)).rows[0].set_details[0].weight, 95)
+})
+
 // ------------------------------------------------------- "salvar treino sem ficha" (SHEET_NOT_FOUND)
 
 test('"salvar treino sem ficha": remove só o sheet_id do payload e recoloca a mutação na fila, preservando o resto', async () => {
@@ -799,4 +838,39 @@ test('sheet creation survives compaction and ACK', async () => {
   })
   assert.equal((await rawAll('workouts'))[0].sheet_id, E2)
   assert.equal((await mutationsOf(A)).length, 0)
+})
+
+test('recibo antigo incompatível: manter a edição cria nova identidade e preserva a versão-base', async () => {
+  await recordWorkoutsPage(A, [workoutRow({ id: E1, updated_at: 'v1' })], { now: NOW })
+  const queued = await enqueue(A, OPERATIONS.update, E1, strength(95), { baseUpdatedAt: 'v1' })
+  await claimNextBatch(A, { now: NOW })
+  await failMutation(
+    A,
+    queued.mutation_id,
+    {
+      code: 'RECEIPT_CONTENT_CONFLICT',
+      serverRow: workoutRow({ id: E1, updated_at: 'v2' }),
+    },
+    NOW
+  )
+  assert.equal(await keepLocalAfterConflict(A, queued.mutation_id, { now: NOW }), true)
+  const [next] = await mutationsOf(A)
+  assert.notEqual(next.mutation_id, queued.mutation_id)
+  assert.equal(next.base_updated_at, 'v2')
+  assert.equal(next.payload.set_details[0].weight, 95)
+  assert.equal(next.last_attempt_at, null)
+})
+
+test('recibo antigo cujo registro foi excluído permite recriar com ficha e descartar sem perda silenciosa', async () => {
+  await recordWorkoutsPage(A, [workoutRow({ id: E1, sheet_id: E2, updated_at: 'v1' })], {
+    now: NOW,
+  })
+  const queued = await enqueue(A, OPERATIONS.update, E1, strength(95), { baseUpdatedAt: 'v1' })
+  await claimNextBatch(A, { now: NOW })
+  await failMutation(A, queued.mutation_id, { code: 'RECEIPT_CONTENT_CONFLICT' }, NOW)
+  assert.equal(await keepLocalAfterConflict(A, queued.mutation_id, { now: NOW }), true)
+  const [next] = await mutationsOf(A)
+  assert.equal(next.operation, OPERATIONS.create)
+  assert.equal(next.payload.sheet_id, E2)
+  assert.equal(next.base_updated_at, null)
 })
