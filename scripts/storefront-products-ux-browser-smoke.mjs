@@ -63,8 +63,21 @@ async function listStorefronts(admin, before) {
     : params.has('storefrontLimitReached')
       ? { ...limits, maxStorefronts: used, usedStorefronts: used }
       : { ...limits, usedStorefronts: used }
+  // Mirrors private.storefront_json's own aggregate COUNT (see the migration), computed
+  // here over every active product, not just whatever page the client has loaded.
+  const incomplete = (s) =>
+    s.products.filter(
+      (p) =>
+        !p.archived &&
+        ((p.name || '').trim().length < 2 ||
+          (p.brand || '').trim().length < 2 ||
+          (p.description || '').trim().length < 10 ||
+          (p.category || '').trim().length < 2 ||
+          !p.storeUrl ||
+          !p.mediaId)
+    ).length
   return {
-    items: [...store.values()],
+    items: [...store.values()].map((s) => ({ ...s, incompleteProductCount: incomplete(s) })),
     nextCursor: null,
     limits: effectiveLimits,
     price: { salesEnabled: !new URLSearchParams(location.search).has('salesOff'), price: '7', minDays: 1, maxDays: 30 },
@@ -602,6 +615,68 @@ try {
       )
     )
     results.push({ legacyContactPreservedStructuredContactsSaved: true, passed: true })
+    await context.close()
+  }
+
+  // Headless Chromium never shows a real on-screen keyboard, but mobile browsers shrink the
+  // (dvh-tracked) viewport by roughly the keyboard's height while it is up -- resizing the
+  // page emulates exactly that effect. A focused field and the dialog's own Fechar/Salvar
+  // controls must stay reachable once that shrink happens, not just present in the DOM.
+  {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } })
+    const page = await context.newPage()
+    await page.goto(origin + '/')
+    const card = page.getByTestId('storefront-card-sf-live')
+    await card.getByRole('button', { name: 'Ver detalhes', exact: true }).click()
+    await card.getByRole('button', { name: 'Editar vitrine', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    const emailField = dialog.getByLabel('E-mail comercial')
+    await emailField.waitFor()
+    await emailField.click()
+    await emailField.fill('contato@example.invalid')
+    // Android Chrome commonly leaves well under half the layout viewport once the keyboard
+    // is up; this is deliberately aggressive (390x844 -> 390x360) to catch a field or
+    // action that only "mostly" stays reachable.
+    await page.setViewportSize({ width: 390, height: 360 })
+    // useScrollFocusedFieldIntoView schedules its own re-scroll after the visualViewport
+    // resize settles, animated (behavior: 'smooth') -- poll instead of guessing one fixed
+    // delay long enough for that animation to finish.
+    await page.waitForFunction(
+      () => {
+        const el = document.activeElement
+        if (!el) return false
+        const r = el.getBoundingClientRect()
+        return r.top >= 0 && r.bottom <= window.innerHeight
+      },
+      { timeout: 3000 }
+    )
+    const closeButton = dialog.getByRole('button', { name: 'Close', exact: true })
+    await closeButton.click({ timeout: 5000 })
+    await dialog.waitFor({ state: 'hidden' })
+    results.push({ dialogUsableAfterVirtualKeyboardShrinksViewport: true, passed: true })
+    await context.close()
+  }
+
+  // Same shrink, now on the taller product form (more fields -> more likely to push the
+  // primary action below the fold): "Salvar produto" must still be a real, clickable target.
+  {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } })
+    const page = await context.newPage()
+    await page.goto(origin + '/')
+    const card = page.getByTestId('storefront-card-sf-live')
+    await card.getByRole('button', { name: 'Ver detalhes', exact: true }).click()
+    await card.getByRole('button', { name: 'Editar', exact: true }).first().click()
+    const dialog = page.getByRole('dialog')
+    const descriptionField = dialog.getByLabel('Descrição')
+    await descriptionField.waitFor()
+    await descriptionField.click()
+    await page.setViewportSize({ width: 390, height: 360 })
+    await page.waitForTimeout(100)
+    const saveButton = dialog.getByRole('button', { name: 'Salvar produto', exact: true })
+    await saveButton.scrollIntoViewIfNeeded()
+    await saveButton.click({ timeout: 5000 })
+    await dialog.waitFor({ state: 'hidden' })
+    results.push({ productFormSavableAfterVirtualKeyboardShrinksViewport: true, passed: true })
     await context.close()
   }
 

@@ -11,6 +11,7 @@ import { saveWithImage } from '../../utils/storefrontImageSave'
 import { storefrontError } from '../../utils/storefront'
 import { CONTACT_NORMALIZERS } from '../../utils/publicContacts'
 import { ContactFieldsEditor, CONTACT_FIELDS } from '../ContactFieldsEditor'
+import { useScrollFocusedFieldIntoView } from '../../hooks/useScrollFocusedFieldIntoView'
 import StorefrontImage from '../StorefrontImage'
 
 const emptyContacts = Object.fromEntries(CONTACT_FIELDS.map(({ key }) => [key, '']))
@@ -33,6 +34,7 @@ export default function StorefrontDialog({ storefront, onSaved, onCancel }) {
   const [clearedLegacyContact, setClearedLegacyContact] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  useScrollFocusedFieldIntoView()
   const lock = useRef(false)
   const requestId = useRef(crypto.randomUUID())
 

@@ -38,6 +38,7 @@ select is(public.list_managed_storefronts()->'items'->0->>'editorialState','draf
 select public.save_product_storefront((select v::uuid from sf_results where k='sf'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf')),'Synthetic storefront','A real description for a synthetic storefront','Public contact');
 insert into sf_results values('product',public.save_storefront_product((select v::uuid from sf_results where k='sf'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf')),null,'{}')::text);
 select is(public.list_managed_storefronts()->'items'->0->'products'->0->>'name','','incomplete product drafts allowed without image');
+select is(public.list_managed_storefronts()->'items'->0->>'incompleteProductCount','1','aggregate count flags the one incomplete product, same gate as submission below');
 select throws_ok($$select public.set_storefront_editorial((select v::uuid from sf_results where k='sf'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf')),'submitted')$$,'STOREFRONT_INCOMPLETE','incomplete product cannot be submitted');
 select throws_ok($$select public.save_storefront_product((select v::uuid from sf_results where k='sf'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf')),null,'{"owner_user_id":"fake"}')$$,'INVALID_PRODUCT','ownership parameters rejected');
 select throws_ok($$update public.visibility_entitlements set expires_at=clock_timestamp()+interval '1 year'$$,'42501',null,'expiry cannot be edited by client');
@@ -49,6 +50,7 @@ insert into public.storefront_media(id,storefront_id,storage_path,state,width,he
 select '74200000-0000-0000-0000-000000000001',v::uuid,v||'/74200000-0000-0000-0000-000000000001.webp','ready',32,32,100 from sf_results where k='sf';
 set local role authenticated;
 select public.save_storefront_product((select v::uuid from sf_results where k='sf'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf')),(select v::uuid from sf_results where k='product'),'{"name":"Synthetic product","brand":"Test brand","description":"Complete synthetic product","category":"Fitness","storeUrl":"https://example.invalid/product","mediaId":"74200000-0000-0000-0000-000000000001","priceCentavos":"1234"}');
+select is(public.list_managed_storefronts()->'items'->0->>'incompleteProductCount','0','aggregate count clears once the same product is completed, same gate submission below relies on');
 select public.set_storefront_editorial((select v::uuid from sf_results where k='sf'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf')),'submitted');
 select throws_ok($$select public.set_storefront_editorial((select v::uuid from sf_results where k='sf'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf')),'approved','User cannot approve')$$,'42501','PERMISSION_DENIED','owner cannot approve self');
 select is(public.public_product_catalog('items')->>'totalProducts','0','unpaid unapproved storefront remains private');

@@ -1,4 +1,4 @@
-import { Box, Heading, Text } from '@primer/react'
+import { Box, Button, Heading, Spinner, Text } from '@primer/react'
 import StorefrontImage from '../StorefrontImage'
 import { PublicContactsActions } from '../PublicContactsActions'
 import { formatCentavosBRL } from '../../utils/format'
@@ -8,7 +8,12 @@ import { formatCentavosBRL } from '../../utils/format'
 // (AdminStorefrontView.jsx) instead of two divergent ad-hoc renderings. Takes the same
 // draft shape `storefront_json()` already returns (name/description/contacts/products),
 // never raw contacts JSON or centavos values.
-export function StorefrontPreview({ name, description, logoMediaId, contacts, products }) {
+//
+// `products` is often only the first loaded page (storefront_json itself caps it at 20):
+// `totalCount`/`onLoadMore` let this preview say so and fetch the rest, instead of silently
+// passing off a partial list as "how this looks public" -- a storefront with more products
+// than that would otherwise show a visibly incomplete preview with no indication why.
+export function StorefrontPreview({ name, description, logoMediaId, contacts, products, totalCount, onLoadMore, loadingMore }) {
   const contactActions = Object.entries(contacts || {})
     .filter(([, url]) => url)
     .map(([type, url]) => ({ type, url }))
@@ -87,6 +92,16 @@ export function StorefrontPreview({ name, description, logoMediaId, contacts, pr
         ))}
         {!products?.length && <Text as="p">Nenhum produto ainda.</Text>}
       </Box>
+      {totalCount != null && (products?.length || 0) < totalCount && (
+        <Box sx={{ mt: 3, textAlign: 'center' }}>
+          <Text as="p" sx={{ fontSize: 0, color: 'fg.muted', mb: 2 }}>
+            Mostrando {products.length} de {totalCount} produtos.
+          </Text>
+          <Button onClick={onLoadMore} disabled={loadingMore}>
+            {loadingMore ? <Spinner size="small" /> : 'Carregar mais produtos'}
+          </Button>
+        </Box>
+      )}
     </Box>
   )
 }

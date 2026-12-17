@@ -67,6 +67,12 @@ create or replace function private.storefront_json(p_id uuid) returns jsonb lang
  'remainingSeconds',greatest(0,floor(extract(epoch from e.expires_at-statement_timestamp())))::text,
  'products',coalesce((select jsonb_agg(jsonb_build_object('id',p.id,'name',p.name,'brand',p.brand,'description',p.description,'category',p.category,'storeUrl',p.store_url,'mediaId',p.media_id,'priceCentavos',p.price_centavos::text,'displayOrder',p.display_order,'archived',p.archived) order by p.display_order,p.id) from (select * from public.partner_products where storefront_id=s.id and not archived order by display_order,id limit 20) p),'[]'),
  'productCount',(select count(*) from public.partner_products where storefront_id=s.id and not archived),
+ -- Same per-product completeness condition set_storefront_editorial checks before allowing
+ -- 'submitted' (see that function below), as a single aggregate COUNT over every active
+ -- product -- never truncated to the first page like the `products` field above, and never
+ -- requiring the client to fetch every row just to know how many are incomplete.
+ 'incompleteProductCount',(select count(*) from public.partner_products p left join public.storefront_media m on m.id=p.media_id where p.storefront_id=s.id and not p.archived and
+ (length(btrim(p.name))<2 or length(btrim(p.brand))<2 or length(btrim(p.description))<10 or length(btrim(p.category))<2 or p.store_url='' or m.state is distinct from 'ready')),
  'lastDecision',(select reason from public.commercial_order_events where payload ? 'storefrontId' and payload->>'storefrontId'=s.id::text and action in('approved','rejected','editorial_suspended') order by id desc limit 1))
  from public.product_storefronts s join private.commercial_resources r on r.id=s.id left join public.visibility_entitlements e on e.resource_id=s.id where s.id=p_id
 $$;

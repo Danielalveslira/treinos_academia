@@ -43,19 +43,33 @@ export default function StorefrontStatusCard({ item, tariff, onChange }) {
   const [showHistory, setShowHistory] = useState(false)
   const [orders, setOrders] = useState(null)
   const [moreProducts, setMoreProducts] = useState([])
+  const [loadingMore, setLoadingMore] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const lock = useRef(false)
 
   const products = [...(item.products || []), ...moreProducts]
+
+  async function loadMoreProducts() {
+    setLoadingMore(true)
+    try {
+      const next = await listStorefrontProducts(item.id, products.length)
+      setMoreProducts((prev) => [...prev, ...next])
+    } catch (e) {
+      setError(storefrontError(e))
+    } finally {
+      setLoadingMore(false)
+    }
+  }
   const canSubmit = !['submitted', 'suspended', 'approved'].includes(item.editorialState)
-  const checklist = canSubmit ? storefrontSubmissionChecklist(item, products) : []
-  // Only every loaded product is checked here, so only block the button once every one of
-  // them is actually loaded (storefronts rarely exceed the first page, but a high enough
-  // admin-set product limit can) -- otherwise this stays an informational hint and the
-  // backend call remains the real, final gate, exactly as before this checklist existed.
+  // item.productCount/incompleteProductCount are authorized aggregates covering every active
+  // product (see private.storefront_json), so this is accurate even before "Mais produtos"
+  // has loaded the rest -- no need to gate it behind the loaded page.
+  const checklist = canSubmit ? storefrontSubmissionChecklist(item) : []
+  const readyToSubmit = checklist.every((entry) => entry.ok)
+  // Reordering, unlike the checklist, genuinely needs every product loaded locally to swap
+  // displayOrder correctly across the whole list, not just the current page.
   const allProductsLoaded = products.length >= item.productCount
-  const readyToSubmit = !allProductsLoaded || checklist.every((entry) => entry.ok)
 
   async function run(action) {
     if (lock.current) return
@@ -313,17 +327,8 @@ export default function StorefrontStatusCard({ item, tariff, onChange }) {
             ))}
           </Box>
           {products.length < item.productCount && (
-            <Button
-              onClick={async () => {
-                try {
-                  const next = await listStorefrontProducts(item.id, products.length)
-                  setMoreProducts((prev) => [...prev, ...next])
-                } catch (e) {
-                  setError(storefrontError(e))
-                }
-              }}
-            >
-              Mais produtos
+            <Button disabled={loadingMore} onClick={loadMoreProducts}>
+              {loadingMore ? 'Carregando…' : 'Mais produtos'}
             </Button>
           )}
         </Box>
@@ -338,6 +343,9 @@ export default function StorefrontStatusCard({ item, tariff, onChange }) {
               logoMediaId={item.logoMediaId}
               contacts={item.contacts}
               products={products}
+              totalCount={item.productCount}
+              onLoadMore={loadMoreProducts}
+              loadingMore={loadingMore}
             />
           </Box>
         </Dialog>

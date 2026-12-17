@@ -47,6 +47,7 @@ import { StorefrontPreview } from './StorefrontPreview'
 import { PublicContactsActions } from '../PublicContactsActions'
 import { ContactFieldsEditor, CONTACT_FIELDS } from '../ContactFieldsEditor'
 import { CONTACT_NORMALIZERS } from '../../utils/publicContacts'
+import { useScrollFocusedFieldIntoView } from '../../hooks/useScrollFocusedFieldIntoView'
 
 const emptyContacts = Object.fromEntries(CONTACT_FIELDS.map(({ key }) => [key, '']))
 
@@ -68,6 +69,7 @@ const emptyProduct = {
   displayOrder: 0,
 }
 export default function AdminStorefrontView() {
+  useScrollFocusedFieldIntoView()
   const [preview, setPreview] = useState(false)
   const [data, setData] = useState(null),
     [selected, setSelected] = useState(null),
@@ -79,6 +81,7 @@ export default function AdminStorefrontView() {
     [file, setFile] = useState(null),
     [orders, setOrders] = useState(null),
     [moreProducts, setMoreProducts] = useState([]),
+    [loadingMore, setLoadingMore] = useState(false),
     [reason, setReason] = useState(''),
     [password, setPassword] = useState(''),
     [confirm, setConfirm] = useState(false)
@@ -182,6 +185,17 @@ export default function AdminStorefrontView() {
     }
   }
   const products = [...(item?.products || []), ...moreProducts]
+  async function loadMoreProducts() {
+    setLoadingMore(true)
+    try {
+      const next = await listStorefrontProducts(item.id, products.length)
+      setMoreProducts((prev) => [...prev, ...next])
+    } catch (e) {
+      setError(storefrontError(e))
+    } finally {
+      setLoadingMore(false)
+    }
+  }
   return (
     <Box sx={{ minWidth: 0 }}>
       <Heading as="h2" sx={{ fontSize: 3 }}>
@@ -389,17 +403,8 @@ export default function AdminStorefrontView() {
                 ))}
               </Box>
               {products.length < item.productCount && (
-                <Button
-                  onClick={async () => {
-                    try {
-                      const next = await listStorefrontProducts(item.id, products.length)
-                      setMoreProducts((prev) => [...prev, ...next])
-                    } catch (e) {
-                      setError(storefrontError(e))
-                    }
-                  }}
-                >
-                  Mais produtos
+                <Button disabled={loadingMore} onClick={loadMoreProducts}>
+                  {loadingMore ? 'Carregando…' : 'Mais produtos'}
                 </Button>
               )}
               {orders && (
@@ -437,6 +442,9 @@ export default function AdminStorefrontView() {
               logoMediaId={item.logoMediaId}
               contacts={item.contacts}
               products={products}
+              totalCount={item.productCount}
+              onLoadMore={loadMoreProducts}
+              loadingMore={loadingMore}
             />
           </Box>
         </Dialog>
