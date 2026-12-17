@@ -14,6 +14,12 @@ after(() => {
   else process.env.SUPABASE_ANON_KEY = originalKey
 })
 const id = '74500000-0000-0000-0000-000000000001'
+// A minimal stand-in for the compiled dist/vitrine.html the real handler reads from disk
+// (built separately by `npm run build`, which runs after these unit tests in CI) -- carries
+// every placeholder renderStorefrontDetail's regex substitutions target, so this test stays
+// hermetic and fast instead of depending on a prior build step.
+const template =
+  '<html><head><title>Vitrine</title><meta name="description" content=""><meta property="og:title" content=""><meta property="og:description" content=""><meta name="twitter:title" content=""><meta name="twitter:description" content=""><link rel="canonical" href=""><meta property="og:url" content=""><meta name="robots" content="noindex,follow"></head><body><section class="vitrine-head"><h1>Vitrine</h1><p>Produtos de vitrines aprovadas e pagas.</p></section><section><div id="vitrine-root"><p>Loading</p></div></section></body></html>'
 function response() {
   return {
     headers: {},
@@ -29,7 +35,7 @@ test('direct expired or unknown storefront responds 404, no-store and no commerc
   globalThis.fetch = async () =>
     new Response(JSON.stringify({ groups: [], items: [] }), { status: 200 })
   const res = response()
-  await handler({ method: 'GET', query: { id } }, res)
+  await handler({ method: 'GET', query: { id } }, res, { html: template })
   assert.equal(res.statusCode, 404)
   assert.match(res.headers['Cache-Control'], /no-store/)
   assert.equal(res.headers['X-Robots-Tag'], 'noindex, follow')
@@ -63,7 +69,7 @@ test('server detail escapes approved public fields and never publishes arbitrary
     )
   }
   const res = response()
-  await handler({ method: 'GET', query: { id } }, res)
+  await handler({ method: 'GET', query: { id } }, res, { html: template })
   assert.equal(res.statusCode, 200)
   assert.match(res.body, /&lt;script&gt;/)
   assert.doesNotMatch(res.body, /<script>bad/)
@@ -75,10 +81,10 @@ test('backend failure and non-read requests fail safely without exposing configu
     throw Error('sensitive upstream')
   }
   const unavailable = response()
-  await handler({ method: 'GET', query: { id } }, unavailable)
+  await handler({ method: 'GET', query: { id } }, unavailable, { html: template })
   assert.equal(unavailable.statusCode, 503)
   assert.doesNotMatch(unavailable.body, /sensitive|key|fixture/)
   const mutation = response()
-  await handler({ method: 'POST', query: { id } }, mutation)
+  await handler({ method: 'POST', query: { id } }, mutation, { html: template })
   assert.equal(mutation.statusCode, 405)
 })

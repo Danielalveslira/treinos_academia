@@ -1,10 +1,13 @@
 import { useRef, useState } from 'react'
-import { Box, Button, Dialog, Flash, Heading, Label, Text } from '@primer/react'
+import { Box, Button, Dialog, Flash, Heading, IconButton, Label, Text } from '@primer/react'
+import { CheckCircleFillIcon, CircleIcon, ArrowDownIcon, ArrowUpIcon } from '@primer/octicons-react'
+import { storefrontSubmissionChecklist } from '../../utils/storefrontChecklist'
 import {
   archiveStorefrontProduct,
   setStorefrontEditorial,
   listStorefrontOrders,
   listStorefrontProducts,
+  saveStorefrontProduct,
 } from '../../services/storefrontService'
 import { storefrontError } from '../../utils/storefront'
 import { commercialDate } from '../../utils/commercial'
@@ -14,6 +17,7 @@ import StorefrontImage from '../StorefrontImage'
 import CommercialLeasePurchase from '../CommercialLeasePurchase'
 import StorefrontDialog from './StorefrontDialog'
 import ProductDialog from './ProductDialog'
+import { StorefrontPreview } from './StorefrontPreview'
 
 const orderLabels = { quoted: 'Cotação', fulfilled: 'Contratado', reversed: 'Revertido' }
 const BADGE_VARIANT = {
@@ -44,6 +48,14 @@ export default function StorefrontStatusCard({ item, tariff, onChange }) {
   const lock = useRef(false)
 
   const products = [...(item.products || []), ...moreProducts]
+  const canSubmit = !['submitted', 'suspended', 'approved'].includes(item.editorialState)
+  const checklist = canSubmit ? storefrontSubmissionChecklist(item, products) : []
+  // Only every loaded product is checked here, so only block the button once every one of
+  // them is actually loaded (storefronts rarely exceed the first page, but a high enough
+  // admin-set product limit can) -- otherwise this stays an informational hint and the
+  // backend call remains the real, final gate, exactly as before this checklist existed.
+  const allProductsLoaded = products.length >= item.productCount
+  const readyToSubmit = !allProductsLoaded || checklist.every((entry) => entry.ok)
 
   async function run(action) {
     if (lock.current) return
@@ -59,6 +71,19 @@ export default function StorefrontStatusCard({ item, tariff, onChange }) {
       lock.current = false
       setBusy(false)
     }
+  }
+  // Swaps displayOrder between two adjacent, already-loaded products. save_storefront_product
+  // is a full upsert (every field is required, see the migration), so each call carries the
+  // product's own unchanged fields and only the displayOrder differs between the pair.
+  async function reorder(index, direction) {
+    const other = index + direction
+    if (other < 0 || other >= products.length) return
+    const a = products[index],
+      b = products[other]
+    await run(async () => {
+      await saveStorefrontProduct(item, { ...a, displayOrder: b.displayOrder })
+      await saveStorefrontProduct({ ...item, revision: item.revision + 1 }, { ...b, displayOrder: a.displayOrder })
+    })
   }
   async function history(before = null) {
     try {
@@ -169,6 +194,20 @@ export default function StorefrontStatusCard({ item, tariff, onChange }) {
             />
           )}
 
+          {canSubmit && checklist.length > 0 && (
+            <Box sx={{ display: 'grid', gap: 1, mt: 3 }} aria-label="Pendências para envio à aprovação">
+              {checklist.map((entry) => (
+                <Box key={entry.key} sx={{ display: 'flex', alignItems: 'flex-start', gap: 2 }}>
+                  {entry.ok ? (
+                    <CheckCircleFillIcon fill="var(--fgColor-success, #1f883d)" />
+                  ) : (
+                    <CircleIcon fill="var(--fgColor-muted, #59636e)" />
+                  )}
+                  <Text sx={{ fontSize: 1, color: entry.ok ? 'fg.default' : 'fg.muted' }}>{entry.label}</Text>
+                </Box>
+              ))}
+            </Box>
+          )}
           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, mt: 3 }}>
             <Button disabled={busy} onClick={() => setPreview(true)}>
               Prévia — como seus clientes verão
@@ -179,8 +218,11 @@ export default function StorefrontStatusCard({ item, tariff, onChange }) {
             <Button disabled={busy} onClick={() => setDialog({ kind: 'product', product: null })}>
               Adicionar produto
             </Button>
-            {!['submitted', 'suspended', 'approved'].includes(item.editorialState) && (
-              <Button disabled={busy} onClick={() => run(() => setStorefrontEditorial(item, 'submitted'))}>
+            {canSubmit && (
+              <Button
+                disabled={busy || !readyToSubmit}
+                onClick={() => run(() => setStorefrontEditorial(item, 'submitted'))}
+              >
                 Enviar para aprovação
               </Button>
             )}
@@ -224,11 +266,29 @@ export default function StorefrontStatusCard({ item, tariff, onChange }) {
           </Heading>
           {products.length === 0 && <Text as="p">Nenhum produto ainda.</Text>}
           <Box sx={{ display: 'grid', gap: 3, my: 3 }}>
-            {products.map((p) => (
+            {products.map((p, index) => (
               <Box
                 key={p.id}
                 sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap', borderBottom: '1px solid', borderColor: 'border.default', pb: 2 }}
               >
+                {allProductsLoaded && (
+                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                    <IconButton
+                      size="small"
+                      aria-label={`Mover ${p.name || 'produto'} para cima`}
+                      disabled={busy || index === 0}
+                      onClick={() => reorder(index, -1)}
+                      icon={ArrowUpIcon}
+                    />
+                    <IconButton
+                      size="small"
+                      aria-label={`Mover ${p.name || 'produto'} para baixo`}
+                      disabled={busy || index === products.length - 1}
+                      onClick={() => reorder(index, 1)}
+                      icon={ArrowDownIcon}
+                    />
+                  </Box>
+                )}
                 {p.mediaId ? (
                   <StorefrontImage id={p.mediaId} />
                 ) : (
@@ -271,31 +331,14 @@ export default function StorefrontStatusCard({ item, tariff, onChange }) {
 
       {preview && (
         <Dialog title="Como seus clientes verão" onClose={() => setPreview(false)} width="large">
-          <Box sx={{ p: 3, overflowWrap: 'anywhere' }}>
-            {item.logoMediaId && <StorefrontImage id={item.logoMediaId} alt={item.name} size={80} />}
-            <Heading as="h3" sx={{ fontSize: 2 }}>
-              {item.name}
-            </Heading>
-            <Text as="p">{item.description}</Text>
-            <Text as="p">{item.contact}</Text>
-            <Text as="p" sx={{ fontSize: 0, color: 'fg.muted' }}>
-              Esta prévia não publica nem contrata a vitrine.
-            </Text>
-            {products.map((product) => (
-              <Box key={product.id} sx={{ mb: 3, mt: 3, pt: 2, borderTop: '1px solid', borderColor: 'border.default' }}>
-                {product.mediaId && <StorefrontImage id={product.mediaId} size={160} />}
-                <Text as="p" sx={{ fontWeight: 'bold' }}>
-                  {product.name || 'Produto em rascunho'}
-                </Text>
-                <Text as="p">{product.description}</Text>
-                {product.priceCentavos && <Text as="p">{formatCentavosBRL(Number(product.priceCentavos))}</Text>}
-                {product.storeUrl && (
-                  <Button as="a" href={product.storeUrl} target="_blank" rel="noopener noreferrer" sx={{ mt: 1 }}>
-                    Ver na loja
-                  </Button>
-                )}
-              </Box>
-            ))}
+          <Box sx={{ p: 3 }}>
+            <StorefrontPreview
+              name={item.name}
+              description={item.description}
+              logoMediaId={item.logoMediaId}
+              contacts={item.contacts}
+              products={products}
+            />
           </Box>
         </Dialog>
       )}

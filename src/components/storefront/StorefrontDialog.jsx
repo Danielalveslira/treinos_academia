@@ -9,14 +9,28 @@ import {
 } from '../../services/storefrontService'
 import { saveWithImage } from '../../utils/storefrontImageSave'
 import { storefrontError } from '../../utils/storefront'
+import { CONTACT_NORMALIZERS } from '../../utils/publicContacts'
+import { ContactFieldsEditor, CONTACT_FIELDS } from '../ContactFieldsEditor'
 import StorefrontImage from '../StorefrontImage'
+
+const emptyContacts = Object.fromEntries(CONTACT_FIELDS.map(({ key }) => [key, '']))
 
 export default function StorefrontDialog({ storefront, onSaved, onCancel }) {
   const [values, setValues] = useState(
     storefront
-      ? { name: storefront.name, description: storefront.description, contact: storefront.contact, logoMediaId: storefront.logoMediaId }
-      : { name: '', description: '', contact: '', logoMediaId: null }
+      ? {
+          name: storefront.name,
+          description: storefront.description,
+          contact: storefront.contact,
+          logoMediaId: storefront.logoMediaId,
+          contacts: { ...emptyContacts, ...storefront.contacts },
+        }
+      : { name: '', description: '', contact: '', logoMediaId: null, contacts: emptyContacts }
   )
+  // O campo livre antigo (`contact`) não é mais editável aqui -- os canais estruturados
+  // abaixo o substituem -- mas o valor legado é preservado até o proprietário apagá-lo
+  // explicitamente, nunca reinterpretado automaticamente como um dos canais novos.
+  const [clearedLegacyContact, setClearedLegacyContact] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const lock = useRef(false)
@@ -34,10 +48,22 @@ export default function StorefrontDialog({ storefront, onSaved, onCancel }) {
       } else {
         const fileInput = e.target.elements.storefrontLogo
         const file = fileInput?.files?.[0]
+        const contacts = Object.fromEntries(
+          Object.entries(values.contacts).map(([key, raw]) => [
+            key,
+            CONTACT_NORMALIZERS[key](raw || '') || '',
+          ])
+        )
         await saveWithImage({
           file,
           upload: (image) => uploadStorefrontImage(storefront.id, image),
-          save: (uploaded) => saveStorefront(storefront, { ...values, logoMediaId: uploaded || values.logoMediaId }),
+          save: (uploaded) =>
+            saveStorefront(storefront, {
+              ...values,
+              contact: clearedLegacyContact ? '' : values.contact,
+              contacts,
+              logoMediaId: uploaded || values.logoMediaId,
+            }),
           isLinked: (id) => isStorefrontImageLinked(storefront.id, id),
           discard: discardStorefrontImage,
           previousMediaId: values.logoMediaId,
@@ -81,16 +107,39 @@ export default function StorefrontDialog({ storefront, onSaved, onCancel }) {
                 onChange={(e) => setValues({ ...values, description: e.target.value })}
               />
             </FormControl>
-            <FormControl disabled={busy} sx={{ mb: 2 }}>
-              <FormControl.Label>Contato público</FormControl.Label>
-              <TextInput
-                block
-                maxLength={300}
-                value={values.contact}
-                onChange={(e) => setValues({ ...values, contact: e.target.value })}
-              />
-            </FormControl>
-            <FormControl disabled={busy} sx={{ mb: 2 }}>
+            {values.contact && !clearedLegacyContact && (
+              <Box
+                sx={{
+                  mb: 2,
+                  p: 2,
+                  borderRadius: 2,
+                  border: '1px solid',
+                  borderColor: 'border.default',
+                  bg: 'canvas.subtle',
+                }}
+              >
+                <Text as="p" sx={{ fontSize: 0, color: 'fg.muted', fontWeight: 'bold' }}>
+                  Contato antigo (texto livre, ainda exibido publicamente)
+                </Text>
+                <Text as="p" sx={{ fontSize: 0, overflowWrap: 'anywhere' }}>
+                  {values.contact}
+                </Text>
+                <Button
+                  size="small"
+                  disabled={busy}
+                  onClick={() => setClearedLegacyContact(true)}
+                  sx={{ mt: 1 }}
+                >
+                  Remover contato antigo
+                </Button>
+              </Box>
+            )}
+            <ContactFieldsEditor
+              value={values.contacts}
+              onChange={(next) => setValues({ ...values, contacts: next })}
+              disabled={busy}
+            />
+            <FormControl disabled={busy} sx={{ mb: 2, mt: 2 }}>
               <FormControl.Label>Logotipo (opcional)</FormControl.Label>
               <input
                 type="file"
@@ -105,7 +154,7 @@ export default function StorefrontDialog({ storefront, onSaved, onCancel }) {
         )}
         {!storefront && (
           <Text as="p" sx={{ fontSize: 0, color: 'fg.muted' }}>
-            Depois de criar, você edita descrição, contato, logotipo e adiciona produtos.
+            Depois de criar, você edita descrição, contatos, logotipo e adiciona produtos.
           </Text>
         )}
         {error && (

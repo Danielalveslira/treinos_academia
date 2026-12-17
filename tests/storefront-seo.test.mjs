@@ -25,8 +25,12 @@ const response = () => ({
     this.body = b
   },
 })
+// A minimal stand-in for the compiled dist/vitrine.html, shared by catalog() and detail():
+// catalog() only ever touches robots/content/head/body, but detail() also needs
+// title/description/canonical/og/twitter placeholders and the vitrine-head section (see
+// renderStorefrontDetail in api/storefront.js).
 const template =
-  '<html><head><meta name="robots" content="noindex,follow"></head><body><section><div id="vitrine-root"><p>Loading</p></div></section></body></html>'
+  '<html><head><title>Vitrine</title><meta name="description" content=""><meta property="og:title" content=""><meta property="og:description" content=""><meta name="twitter:title" content=""><meta name="twitter:description" content=""><link rel="canonical" href=""><meta property="og:url" content=""><meta name="robots" content="noindex,follow"></head><body><section class="vitrine-head"><h1>Vitrine</h1><p>Produtos de vitrines aprovadas e pagas.</p></section><section><div id="vitrine-root"><p>Loading</p></div></section></body></html>'
 const page = {
   serverTime: new Date().toISOString(),
   validUntil: '2035-01-01',
@@ -69,7 +73,7 @@ test('empty catalog and unavailable detail cannot be indexed', async () => {
   assert.equal(res.headers['X-Robots-Tag'], 'noindex, follow')
   assert.doesNotMatch(res.body, /application\/ld\+json/)
   const unavailable = response()
-  await detail({ method: 'GET', query: { id } }, unavailable)
+  await detail({ method: 'GET', query: { id } }, unavailable, { html: template })
   assert.equal(unavailable.statusCode, 404)
   assert.doesNotMatch(unavailable.body, /application\/ld\+json/)
 })
@@ -117,7 +121,7 @@ test('a lease ending during upstream IO cannot leak through HTML, schema or boot
   assert.equal(list.headers['X-Robots-Tag'], 'noindex, follow')
   assert.doesNotMatch(list.body, /Approved item|Approved useful description/)
   const store = response()
-  await detail({ method: 'GET', query: { id } }, store)
+  await detail({ method: 'GET', query: { id } }, store, { html: template })
   assert.equal(store.statusCode, 404)
   assert.doesNotMatch(store.body, /Approved item|Approved useful description/)
 })

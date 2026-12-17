@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import {
   canonicalOrigin,
   escapeHtml as escape,
@@ -5,10 +6,64 @@ import {
   publicHeaders,
   publicRpc,
   productMarkup,
+  contactsMarkup,
   imageUrl,
   stillEligible,
 } from './_storefront-public.js'
-export default async function handler(req, res) {
+
+// Same header/footer/theme/turbo chrome as the rest of the site (dist/vitrine.html),
+// instead of a bespoke bare-bones document: the individual storefront page is the same
+// "app" as the catalog list, just scoped to one brand. Mirrors api/listings.js's
+// renderListingHtml pattern (title/description/canonical/robots placeholder replace +
+// #vitrine-root content swap), reusing the vitrine.html shell api/storefront-catalog.js
+// already keeps linked and up to date.
+export function renderStorefrontDetail(template, { title, description, canonical, indexable, schema, content, bootstrap, detail }) {
+  let html = template
+    .replace(/<title>[\s\S]*?<\/title>/, `<title>${escape(title)} | Evolutus</title>`)
+    .replace(
+      /(<meta (?:name="description"|property="og:description"|name="twitter:description") content=")[^"]*(">)/g,
+      (_, a, b) => a + escape(description) + b
+    )
+    .replace(
+      /(<meta (?:property="og:title"|name="twitter:title") content=")[^"]*(">)/g,
+      (_, a, b) => a + escape(title) + b
+    )
+    .replace(/(<link rel="canonical" href=")[^"]*(">)/, (_, a, b) => a + canonical + b)
+    .replace(/(<meta property="og:url" content=")[^"]*(">)/, (_, a, b) => a + canonical + b)
+    .replace(
+      /<meta name="robots" content="[^"]*">/,
+      `<meta name="robots" content="${indexable ? 'index,follow' : 'noindex,follow'}">`
+    )
+    .replace(/<script type="application\/ld\+json">[\s\S]*?<\/script>/g, '')
+    // The catalog's generic "Vitrine" heading/intro reads oddly above a single store's own
+    // name -- swap it for a simple back link, the one piece of the reference mockup's
+    // "[ Voltar ]" row this bare SSR page can offer without extra client JS.
+    .replace(
+      // Box-rendered, so the real class attribute also carries Primer's own generated
+      // class before "vitrine-head" (confirmed against the compiled dist/vitrine.html).
+      /<section[^>]*\bvitrine-head\b[^>]*>[\s\S]*?<\/section>/,
+      '<p class="storefront-back"><a href="/vitrine" data-turbo="true">← Ver catálogo completo</a></p>'
+    )
+    .replace(
+      // A different id than the catalog's own "vitrine-root" on purpose: that id is what
+      // publicTurbo.js's mount trigger looks for to hydrate the searchable, all-brands
+      // React island there -- this single-brand SSR page intentionally never mounts it
+      // (no JS bundle to fetch at all here), so it must not answer to the same id.
+      /<div id="vitrine-root"[^>]*>[\s\S]*?<\/div>/,
+      `<div id="storefront-detail-root" data-public-lease data-expires="${escape(detail.expiresAt)}" data-server-time="${escape(detail.serverTime)}">${content}</div>`
+    )
+  return html
+    .replace(
+      '</head>',
+      `<link rel="stylesheet" href="/storefront-detail.css">${schema ? `<script type="application/ld+json">${jsonLd(schema)}</script>` : ''}<script src="/storefront-detail.js" defer></script></head>`
+    )
+    .replace(
+      '</body>',
+      `${bootstrap ? `<script type="application/json" id="storefront-catalog-initial">${jsonLd(bootstrap)}</script>` : ''}</body>`
+    )
+}
+
+export default async function handler(req, res, options = {}) {
   const started = performance.now()
   publicHeaders(res)
   res.setHeader('X-Robots-Tag', 'noindex, follow')
@@ -72,9 +127,19 @@ export default async function handler(req, res) {
         },
       }
     : null
-  const body = available
-    ? `<p>${escape(store.description)}</p><p>${escape(store.contact)}</p><div class="storefront-products">${productMarkup(products)}</div><p><a href="/vitrine?loja=${id}">Ver todos os produtos no catálogo</a></p>`
+  const content = available
+    ? `<header class="storefront-head">${store.logoMediaId ? `<img class="storefront-logo" loading="eager" width="64" height="64" src="${escape(imageUrl(store.logoMediaId))}" alt="">` : ''}<div><h1>${escape(store.brand)}</h1><p>${escape(store.description)}</p></div></header>${contactsMarkup(store.contacts) || (store.contact ? `<p class="storefront-contact-legacy">${escape(store.contact)}</p>` : '')}<section aria-label="Produtos"><h2>Produtos <span>${products.length} item${products.length === 1 ? '' : 's'}</span></h2><div class="storefront-products">${productMarkup(products)}</div></section><p><a href="/vitrine?loja=${id}" data-turbo="true">Ver todos os produtos no catálogo</a></p>`
     : '<p>Esta vitrine não está disponível para publicação.</p>'
-  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="${available ? 'index,follow' : 'noindex,follow'}"><title>${escape(title)} | Evolutus</title><meta name="description" content="${escape(store?.description?.slice(0, 160) || 'Vitrine indisponível')}"><link rel="canonical" href="${canonical}"><meta property="og:title" content="${escape(title)}"><meta property="og:description" content="${escape(store?.description?.slice(0, 160) || 'Vitrine indisponível')}"><meta property="og:url" content="${canonical}"><link rel="stylesheet" href="/public-pages.css"><link rel="stylesheet" href="/storefront-detail.css"><script src="/boot-public-theme.js"></script><script src="/storefront-detail.js" defer></script>${schema ? `<script type="application/ld+json">${jsonLd(schema)}</script>` : ''}</head><body class="storefront-detail"><header><a href="/vitrine">Evolutus · Vitrine</a></header><main id="storefront-content" data-expires="${escape(store?.expiresAt)}" data-server-time="${escape(serverTime)}"><h1>${escape(title)}</h1>${body}</main></body></html>`
+  const templatePath = options.html ? null : 'dist/vitrine.html'
+  const template = options.html || readFileSync(templatePath, 'utf8')
+  const html = renderStorefrontDetail(template, {
+    title,
+    description: store?.description?.slice(0, 160) || 'Vitrine indisponível',
+    canonical,
+    indexable: available,
+    schema,
+    content,
+    detail: { expiresAt: store?.expiresAt || '', serverTime: serverTime || '' },
+  })
   return res.end(req.method === 'HEAD' ? undefined : html)
 }

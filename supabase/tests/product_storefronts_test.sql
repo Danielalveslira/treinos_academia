@@ -47,11 +47,15 @@ select public.set_storefront_editorial((select v::uuid from sf_results where k='
 select pg_temp.set_test_user('74000000-0000-0000-0000-000000000001',true);
 set local role authenticated;
 insert into sf_results values('stale',public.quote_commercial_order((select v::uuid from sf_results where k='sf'),'1',gen_random_uuid())->>'id');
-select public.save_product_storefront((select v::uuid from sf_results where k='sf'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf')),'Another edit','Edited after financial quote','Contact');
+select throws_ok($$select public.save_product_storefront((select v::uuid from sf_results where k='sf'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf')),'Another edit','Edited after financial quote','Contact',null,'{"facebook":"https://evil.example/facebook.com"}')$$,'INVALID_CONTACTS','look-alike facebook host rejected');
+select throws_ok($$select public.save_product_storefront((select v::uuid from sf_results where k='sf'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf')),'Another edit','Edited after financial quote','Contact',null,'{"email":"not-an-email"}')$$,'INVALID_CONTACTS','malformed e-mail rejected');
+select public.save_product_storefront((select v::uuid from sf_results where k='sf'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf')),'Another edit','Edited after financial quote','Contact',null,'{"whatsapp":"https://wa.me/5511999998888","email":"Contato@Example.INVALID"}');
 select ok(public.list_managed_storefronts()->'items'->0->>'canContract'='true','pending edit permits renewal of approved publication');
+select is(public.list_managed_storefronts()->'items'->0->'contacts'->>'whatsapp','https://wa.me/5511999998888','owner sees the pending unreviewed contacts');
 reset role;
 select ok(private.commercial_resource_visible((select v::uuid from sf_results where k='sf')),'unreviewed edit preserves approved public visibility');
 select is(public.public_product_catalog('detail','','',(select v from sf_results where k='sf'))->'groups'->0->>'brand','Edited storefront','draft never replaces approved public name');
+select is(public.public_product_catalog('detail','','',(select v from sf_results where k='sf'))->'groups'->0->'contacts','{}'::jsonb,'pending contacts never leak into the public projection before approval');
 select is((select cash_balance from public.wallets where user_id='74000000-0000-0000-0000-000000000001'),137,'failed stale order never debits');
 select throws_ok($$insert into private.commercial_resources(offering_code,owner_user_id,content_revision,approved_revision,moderation_state) values('product_storefront','74000000-0000-0000-0000-000000000001',1,1,'approved')$$,'STOREFRONT_ANCHOR_MISMATCH','bare commercial anchor cannot impersonate concrete storefront');
 -- Concrete adapter failures after the debit must roll back publication too.
@@ -59,6 +63,7 @@ select pg_temp.set_test_user('74000000-0000-0000-0000-000000000001',true);
 select public.set_storefront_editorial((select v::uuid from sf_results where k='sf'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf')),'submitted');
 select pg_temp.sf_admin();
 select public.set_storefront_editorial((select v::uuid from sf_results where k='sf'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf')),'approved','Synthetic approval for fault test');
+select is(public.public_product_catalog('detail','','',(select v from sf_results where k='sf'))->'groups'->0->'contacts'->>'whatsapp','https://wa.me/5511999998888','approval publishes contacts exactly as validated');
 select pg_temp.set_test_user('74000000-0000-0000-0000-000000000001',true);
 insert into sf_results values('fault',public.quote_commercial_order((select v::uuid from sf_results where k='sf'),'1',gen_random_uuid())->>'id');
 insert into sf_results values('right_before',(select to_jsonb(e)::text from public.visibility_entitlements e where resource_id=(select v::uuid from sf_results where k='sf')));

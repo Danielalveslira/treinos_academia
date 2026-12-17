@@ -1,49 +1,131 @@
-html {
-  color-scheme: light dark;
+/* Shared visual language for the storefront's server-rendered content: the single-brand
+   detail page (api/storefront.js) and each brand section of the catalog list
+   (api/storefront-catalog.js). Both load this file; it reuses the fitness design tokens
+   from public-foundation.css (--fitness-accent, --borderColor-default, …) instead of its
+   own hardcoded palette, so it stays visually consistent with the rest of the public site
+   and with light/dark theme switching. */
+.storefront-back {
+  margin: 0 0 12px;
 }
-body.storefront-detail {
+.storefront-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.storefront-logo {
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+  border-radius: var(--fitness-radius-md, 12px);
+  object-fit: contain;
+  background: var(--bgColor-muted, #f6f8fa);
+  border: 1px solid var(--borderColor-default, #d1d9e0);
+}
+.storefront-group .storefront-logo {
+  width: 48px;
+  height: 48px;
+}
+.storefront-head h1,
+.storefront-head h2 {
+  margin: 0 0 4px;
+}
+.storefront-head p {
   margin: 0;
-  background: #fff;
-  color: #1f2328;
-  font:
-    16px system-ui,
-    sans-serif;
+  color: var(--fgColor-muted, #59636e);
 }
-body.storefront-detail header,
-body.storefront-detail main {
-  max-width: 1100px;
-  margin: auto;
-  padding: 24px;
+.storefront-contacts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0 20px;
 }
-body.storefront-detail a {
-  color: #0969da;
+.storefront-contact-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 16px;
+  border-radius: var(--fitness-radius-sm, 8px);
+  background: var(--fitness-accent-strong, #27863a);
+  color: #fff;
+  font-weight: 600;
+  text-decoration: none;
+  align-self: flex-start;
+  min-height: 44px;
 }
-body.storefront-detail h1 {
-  font-size: 1.6rem;
+.storefront-contact-primary:is(:hover, :focus-visible) {
+  background: var(--fitness-accent-hover, #35a749);
+}
+.storefront-contact-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.storefront-contact-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  min-height: 36px;
+  border-radius: var(--fitness-radius-sm, 8px);
+  border: 1px solid var(--borderColor-default, #d1d9e0);
+  color: var(--fgColor-default, #1f2328);
+  text-decoration: none;
+  font-size: 0.875rem;
+}
+.storefront-contact-link:is(:hover, :focus-visible) {
+  border-color: var(--fitness-accent-strong, #27863a);
+  color: var(--fitness-accent-strong, #27863a);
+}
+.storefront-contact-legacy {
+  color: var(--fgColor-muted, #59636e);
+  font-size: 0.9rem;
+}
+.storefront-group {
+  padding-bottom: 24px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--borderColor-default, #d1d9e0);
+}
+.storefront-group:last-child {
+  border-bottom: none;
 }
 .storefront-products {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-  gap: 20px;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
+}
+@media (max-width: 380px) {
+  .storefront-products {
+    grid-template-columns: 1fr;
+  }
+}
+@media (min-width: 640px) {
+  .storefront-products {
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  }
 }
 .storefront-products article {
-  border: 1px solid #d0d7de;
-  border-radius: 8px;
-  padding: 16px;
+  border: 1px solid var(--borderColor-default, #d1d9e0);
+  border-radius: var(--fitness-radius-md, 12px);
+  padding: 12px;
   overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 .storefront-products article img {
   width: 100%;
-  height: 180px;
+  aspect-ratio: 1 / 1;
   object-fit: contain;
+  background: var(--bgColor-muted, #f6f8fa);
+  border-radius: var(--fitness-radius-sm, 8px);
 }
-html[data-color-mode='dark'] body.storefront-detail {
-  background: #0d1117;
-  color: #f0f6fc;
+.storefront-products article h2 {
+  font-size: 0.95rem;
+  margin: 4px 0 0;
 }
-html[data-color-mode='dark'] body.storefront-detail a {
-  color: #58a6ff;
-}
-html[data-color-mode='dark'] .storefront-products article {
-  border-color: #30363d;
+.storefront-price {
+  font-weight: 700;
+  color: var(--fitness-accent-strong, #27863a);
+  margin: 0;
 }

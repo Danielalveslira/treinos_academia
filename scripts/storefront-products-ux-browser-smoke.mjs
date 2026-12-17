@@ -25,7 +25,7 @@ const ISO = (daysFromNow) => new Date(Date.now() + daysFromNow * 86400000).toISO
 function seed(row) {
   store.set(row.id, {
     id: row.id, name: row.name, description: row.description || 'Descrição suficientemente longa.',
-    contact: row.contact || 'contato@example.invalid', logoMediaId: row.logoMediaId ?? null,
+    contact: row.contact || 'contato@example.invalid', contacts: row.contacts || {}, logoMediaId: row.logoMediaId ?? null,
     ownerUserId: 'owner-1', revision: row.revision ?? 1, draftState: row.draftState,
     editorialState: row.editorialState, hasPublishedVersion: !!row.hasPublishedVersion,
     publishedRevision: row.hasPublishedVersion ? '1' : null, canContract: !!row.canContract,
@@ -43,6 +43,13 @@ seed({ id: 'sf-approved-blocked', name: 'Aprovada com contrato bloqueado', draft
 seed({ id: 'sf-live', name: 'Minha Loja Publicada', draftState: 'approved', editorialState: 'approved', hasPublishedVersion: true, canContract: true, publicationState: 'active', expiresAt: ISO(5), logoMediaId: 'logo-live', products: [{ id: 'p1', name: 'Whey Protein', brand: 'Marca X', description: 'Suplemento', category: 'Suplementos', storeUrl: 'https://example.invalid/whey', mediaId: 'media-p1', priceCentavos: '4990', displayOrder: 0, archived: false }] })
 seed({ id: 'sf-suspended', name: 'Suspensa', draftState: 'approved', editorialState: 'suspended', hasPublishedVersion: true, lastDecision: 'Conteúdo incompleto' })
 seed({ id: 'sf-archived', name: 'Arquivada antiga', draftState: 'archived', editorialState: 'archived' })
+seed({
+  id: 'sf-checklist', name: 'Vitrine em preparo', draftState: 'draft', editorialState: 'draft',
+  products: [
+    { id: 'pc1', name: 'Produto completo', brand: 'Marca Y', description: 'Descrição suficientemente longa.', category: 'Fitness', storeUrl: 'https://example.invalid/a', mediaId: 'media-pc1', priceCentavos: '1990', displayOrder: 0, archived: false },
+    { id: 'pc2', name: 'Produto incompleto', brand: 'Marca Z', description: 'Curta', category: 'Fitness', storeUrl: 'https://example.invalid/b', mediaId: null, priceCentavos: null, displayOrder: 1, archived: false },
+  ],
+})
 
 async function listStorefronts(admin, before) {
   track('list_managed_storefronts', { admin, before })
@@ -72,7 +79,7 @@ async function createStorefront(name) {
 async function saveStorefront(item, form) {
   track('save_product_storefront', { id: item.id, form })
   const s = store.get(item.id)
-  Object.assign(s, { name: form.name, description: form.description, contact: form.contact, logoMediaId: form.logoMediaId ?? s.logoMediaId })
+  Object.assign(s, { name: form.name, description: form.description, contact: form.contact, contacts: form.contacts ?? s.contacts, logoMediaId: form.logoMediaId ?? s.logoMediaId })
   s.revision += 1
   return null
 }
@@ -341,6 +348,10 @@ try {
     await card.getByRole('button', { name: 'Ver detalhes', exact: true }).click()
     await card.getByRole('button', { name: 'Adicionar produto', exact: true }).click()
     await page.getByLabel('Nome').fill('Creatina 300g')
+    await page.getByLabel('Marca').fill('Marca E2E')
+    await page.getByLabel('Categoria').fill('Suplementos')
+    await page.getByLabel('Descrição').fill('Creatina monohidratada pura, pote de 300g.')
+    await page.getByLabel('Link da loja').fill('https://example.invalid/creatina')
     const priceInput = page.getByLabel('Preço (R$)')
     await priceInput.fill('4990')
     assert.match(
@@ -353,7 +364,13 @@ try {
     await card.getByText('Creatina 300g', { exact: true }).waitFor()
     await card.getByText(/^R\$\s49,90$/).first().waitFor()
 
-    await card.getByRole('button', { name: 'Enviar para aprovação', exact: true }).click()
+    // The submission checklist (see storefrontChecklist.js) must show every item satisfied
+    // before letting this through -- a complete, image-bearing product with a real
+    // description/brand/category/link is exactly what set_storefront_editorial requires.
+    await card.getByText('Todos os produtos ativos completos', { exact: false }).waitFor()
+    const submitButton = card.getByRole('button', { name: 'Enviar para aprovação', exact: true })
+    assert.equal(await submitButton.isDisabled(), false, 'a complete product unblocks submission')
+    await submitButton.click()
     await card.getByText('Em análise', { exact: true }).waitFor()
     assert.equal(
       await page.evaluate(() => window.__sfCalls.some((c) => c.name === 'set_storefront_editorial' && c.args.state === 'submitted')),
@@ -511,6 +528,82 @@ try {
     await context.close()
   }
   results.push({ storefrontCreationLimitStatesAreExplicit: true, passed: true })
+
+  // Submission checklist blocks "Enviar para aprovação" while a product is incomplete, and
+  // unblocks the moment every active product satisfies set_storefront_editorial's own
+  // STOREFRONT_INCOMPLETE conditions (see storefrontChecklist.js) -- never a silent,
+  // after-the-fact rejection only.
+  {
+    const context = await browser.newContext({ viewport: { width: 390, height: 900 } })
+    const page = await context.newPage()
+    await page.goto(origin + '/')
+    const card = page.getByTestId('storefront-card-sf-checklist')
+    await card.getByRole('button', { name: 'Ver detalhes', exact: true }).click()
+    const submit = card.getByRole('button', { name: 'Enviar para aprovação', exact: true })
+    await submit.waitFor()
+    assert.equal(await submit.isDisabled(), true, 'incomplete product blocks submission')
+    await card.getByText(/faltam 1/).waitFor()
+    await card.getByRole('button', { name: 'Editar', exact: true }).nth(1).click()
+    await page.getByLabel('Marca').fill('Marca Z')
+    await page.getByLabel('Descrição').fill('Descrição agora suficientemente longa.')
+    await page.locator('input[type=file]').setInputFiles(uploadPath)
+    await page.getByRole('button', { name: 'Salvar produto', exact: true }).click()
+    await submit.waitFor()
+    assert.equal(await submit.isDisabled(), false, 'completing every product unblocks submission')
+    results.push({ submissionChecklistBlocksUntilComplete: true, passed: true })
+    await context.close()
+  }
+
+  // Reordering two adjacent, already-loaded products swaps their displayOrder via two
+  // save_storefront_product calls (see reorder() in StorefrontStatusCard.jsx).
+  {
+    const context = await browser.newContext({ viewport: { width: 390, height: 900 } })
+    const page = await context.newPage()
+    await page.goto(origin + '/')
+    const card = page.getByTestId('storefront-card-sf-checklist')
+    await card.getByRole('button', { name: 'Ver detalhes', exact: true }).click()
+    await card.getByText('Produto completo', { exact: true }).waitFor()
+    await card.getByRole('button', { name: /Mover Produto completo para baixo/ }).click()
+    await page.waitForFunction(
+      () =>
+        window.__sfCalls.filter((c) => c.name === 'save_storefront_product').length >= 2
+    )
+    const order = await page.evaluate(() =>
+      window.__sfCalls
+        .filter((c) => c.name === 'save_storefront_product')
+        .slice(-2)
+        .map((c) => [c.args.product.id, c.args.product.displayOrder])
+    )
+    assert.deepEqual(order, [
+      ['pc1', 1],
+      ['pc2', 0],
+    ])
+    results.push({ productReorderSwapsDisplayOrder: true, passed: true })
+    await context.close()
+  }
+
+  // The legacy free-text contact is kept, shown read-only with an explicit opt-in removal,
+  // never silently reinterpreted; structured channels are a separate, additive field.
+  {
+    const context = await browser.newContext({ viewport: { width: 390, height: 900 } })
+    const page = await context.newPage()
+    await page.goto(origin + '/')
+    const card = page.getByTestId('storefront-card-sf-live')
+    await card.getByRole('button', { name: 'Ver detalhes', exact: true }).click()
+    await card.getByRole('button', { name: 'Editar vitrine', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByText('contato@example.invalid', { exact: false }).waitFor()
+    await dialog.getByRole('button', { name: 'Remover contato antigo', exact: true }).waitFor()
+    await dialog.getByLabel('WhatsApp').fill('11999998888')
+    await dialog.getByRole('button', { name: 'Salvar', exact: true }).click()
+    await page.waitForFunction(() =>
+      window.__sfCalls.some(
+        (c) => c.name === 'save_product_storefront' && c.args.form?.contacts?.whatsapp
+      )
+    )
+    results.push({ legacyContactPreservedStructuredContactsSaved: true, passed: true })
+    await context.close()
+  }
 
   await writeFile(join(tmpdir(), 'storefront-ux-browser-results.json'), JSON.stringify(results, null, 2))
   console.log(JSON.stringify(results))

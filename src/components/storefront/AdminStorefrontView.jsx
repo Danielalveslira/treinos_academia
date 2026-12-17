@@ -43,6 +43,12 @@ import { editorialLabels, publicationLabels, storefrontError } from '../../utils
 import { commercialDate } from '../../utils/commercial'
 import StorefrontImage from '../StorefrontImage'
 import { RowActionsMenu } from '../RowActionsMenu'
+import { StorefrontPreview } from './StorefrontPreview'
+import { PublicContactsActions } from '../PublicContactsActions'
+import { ContactFieldsEditor, CONTACT_FIELDS } from '../ContactFieldsEditor'
+import { CONTACT_NORMALIZERS } from '../../utils/publicContacts'
+
+const emptyContacts = Object.fromEntries(CONTACT_FIELDS.map(({ key }) => [key, '']))
 
 // Administrative moderation, limits and the raw technical view over product storefronts.
 // Kept intentionally close to its pre-refactor shape: the owner-facing experience was
@@ -101,7 +107,11 @@ export default function AdminStorefrontView() {
   }, [])
   function open(kind, values = {}) {
     setDialog({ kind, requestId: crypto.randomUUID() })
-    setForm({ ...values })
+    setForm(
+      kind === 'storefront'
+        ? { ...values, contacts: { ...emptyContacts, ...values.contacts } }
+        : { ...values }
+    )
     setFile(null)
     setError('')
     setReason('')
@@ -137,13 +147,25 @@ export default function AdminStorefrontView() {
         await setStorefrontEditorial(item, form.targetState, reason)
       } else {
         const product = dialog.kind !== 'storefront'
+        const contacts = product
+          ? undefined
+          : Object.fromEntries(
+              Object.entries(form.contacts || {}).map(([key, raw]) => [
+                key,
+                CONTACT_NORMALIZERS[key](raw || '') || '',
+              ])
+            )
         await saveWithImage({
           file,
           upload: (image) => uploadStorefrontImage(item.id, image),
           save: (uploaded) =>
             product
               ? saveStorefrontProduct(item, { ...form, mediaId: uploaded || form.mediaId })
-              : saveStorefront(item, { ...form, logoMediaId: uploaded || form.logoMediaId }),
+              : saveStorefront(item, {
+                  ...form,
+                  contacts,
+                  logoMediaId: uploaded || form.logoMediaId,
+                }),
           isLinked: (id) => isStorefrontImageLinked(item.id, id, { admin: true, product }),
           discard: discardStorefrontImage,
           previousMediaId: product ? form.mediaId : form.logoMediaId,
@@ -240,7 +262,14 @@ export default function AdminStorefrontView() {
                 {item.publishedRevision || 'ainda não aprovada'}.
               </Text>
               <Text as="p">{item.description}</Text>
-              <Text as="p">{item.contact}</Text>
+              <Box sx={{ my: 2 }}>
+                <PublicContactsActions
+                  size="small"
+                  contacts={Object.entries(item.contacts || {})
+                    .filter(([, url]) => url)
+                    .map(([type, url]) => ({ type, url }))}
+                />
+              </Box>
               {item.expiresAt && (
                 <Text as="p">
                   Vencimento: {commercialDate(item.expiresAt)} ·{' '}
@@ -401,26 +430,14 @@ export default function AdminStorefrontView() {
       )}
       {preview && item && (
         <Dialog title="Prévia privada da vitrine" onClose={() => setPreview(false)} width="large">
-          <Box sx={{ p: 3, overflowWrap: 'anywhere' }}>
-            <Heading as="h3" sx={{ fontSize: 2 }}>
-              {item.name}
-            </Heading>
-            <Text as="p">{item.description}</Text>
-            <Text as="p">{item.contact}</Text>
-            <Text as="p">Esta prévia não publica nem contrata a vitrine.</Text>
-            {products.map((product) => (
-              <Box key={product.id} sx={{ mb: 3 }}>
-                <StorefrontImage id={product.mediaId} size={160} />
-                <Text as="h4">{product.name || 'Produto em rascunho'}</Text>
-                <Text as="p">{product.description}</Text>
-                {product.priceCentavos && (
-                  <Text as="p">
-                    R$ {(BigInt(product.priceCentavos) / 100n).toString()},
-                    {(BigInt(product.priceCentavos) % 100n).toString().padStart(2, '0')}
-                  </Text>
-                )}
-              </Box>
-            ))}
+          <Box sx={{ p: 3 }}>
+            <StorefrontPreview
+              name={item.name}
+              description={item.description}
+              logoMediaId={item.logoMediaId}
+              contacts={item.contacts}
+              products={products}
+            />
           </Box>
         </Dialog>
       )}
@@ -505,7 +522,6 @@ export default function AdminStorefrontView() {
                   : [
                       ['name', 'Nome comercial', 120],
                       ['description', 'Descrição da vitrine', 1000],
-                      ['contact', 'Contato público', 300],
                     ]
                 ).map(([key, label, max]) => (
                   <FormControl key={key} sx={{ mb: 2 }}>
@@ -542,6 +558,14 @@ export default function AdminStorefrontView() {
                     )}
                   </FormControl>
                 ))}
+                {dialog.kind === 'storefront' && (
+                  <Box sx={{ mb: 2 }}>
+                    <ContactFieldsEditor
+                      value={form.contacts}
+                      onChange={(next) => setForm({ ...form, contacts: next })}
+                    />
+                  </Box>
+                )}
                 <FormControl sx={{ my: 2 }}>
                   <FormControl.Label>
                     {dialog.kind === 'product'

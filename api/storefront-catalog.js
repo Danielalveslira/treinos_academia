@@ -6,6 +6,8 @@ import {
   publicHeaders,
   publicRpc,
   productMarkup,
+  contactsMarkup,
+  imageUrl,
   stillEligible,
 } from './_storefront-public.js'
 export function renderApprovedCatalog(html, page, { filtered = false } = {}) {
@@ -15,7 +17,7 @@ export function renderApprovedCatalog(html, page, { filtered = false } = {}) {
     ? groups
         .map(
           (g) =>
-            `<section><h2><a href="/vitrine/${escape(g.key)}">${escape(g.brand)}</a></h2><p>${escape(g.description)}</p><div class="storefront-products">${productMarkup(g.items || [])}</div></section>`
+            `<section class="storefront-group"><header class="storefront-head">${g.logoMediaId ? `<img class="storefront-logo" loading="lazy" width="48" height="48" src="${escape(imageUrl(g.logoMediaId))}" alt="">` : ''}<div><h2><a href="/vitrine/${escape(g.key)}">${escape(g.brand)}</a></h2><p>${escape(g.description)}</p></div></header>${contactsMarkup(g.contacts)}<div class="storefront-products">${productMarkup(g.items || [])}</div></section>`
         )
         .join('')
     : '<p>Nenhuma vitrine disponível no momento.</p>'

@@ -17,6 +17,7 @@ export const saveStorefront = (item, form) =>
     p_description: form.description,
     p_contact: form.contact,
     p_logo_media_id: form.logoMediaId || null,
+    p_contacts: form.contacts || {},
   })
 export const saveStorefrontProduct = (item, product) =>
   rpc('save_storefront_product', {

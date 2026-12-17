@@ -62,10 +62,15 @@ export async function fetchProductCatalog(
       }
     }
   }
+  // A single-brand view also wants that brand's header (logo/description/contacts):
+  // 'detail' mode returns both `groups` (one entry: the store) and `items`, applying the
+  // same search/category filters 'items' mode would, where plain 'items' mode always
+  // returns groups: [].
+  const effectiveMode = mode === 'items' && brand ? 'detail' : mode
   return publicCommercialRpc(
     'public_product_catalog',
     {
-      p_mode: mode,
+      p_mode: effectiveMode,
       p_search: search,
       p_category: category,
       p_brand: brand,
