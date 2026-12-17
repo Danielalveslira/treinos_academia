@@ -18,6 +18,7 @@ import AdminNav from '../components/AdminNav'
 const AdMetricsTab = lazy(() => import('../features/adMetrics/components/AdMetricsTab'))
 const AdvertiserAdmin = lazy(() => import('../features/adMetrics/components/AdvertiserAdmin'))
 const AdvertisingAdmin = lazy(() => import('../components/AdvertisingAdmin'))
+const CommercialCampaignsPanel = lazy(() => import('../components/advertising/CommercialCampaignsPanel'))
 const CommercialAdmin = lazy(() => import('../components/CommercialAdmin'))
 const CommercialEngineAdmin = lazy(() => import('../components/CommercialEngineAdmin'))
 const CommercialOverview = lazy(() => import('../components/CommercialOverview'))
@@ -65,20 +66,27 @@ const LEGACY_BARE_TAB_TO_AREA = {
   engine: 'financeiro',
 }
 
+// Três áreas dentro de Publicidade (seção 6 do prompt de simplificação): Anúncios (já
+// unifica institucionais + de usuários, com filtro por tipo), Espaços e preços (ex-"Canais",
+// agora com o preço editável) e Resultados. "Anunciantes" deixou de ser uma aba própria:
+// vira uma ação secundária dentro de Anúncios (ver advertiserPanelOpen).
 const PUBLICIDADE_TABS = [
-  { key: 'campanhas', label: 'Campanhas' },
-  { key: 'anunciantes', label: 'Anunciantes' },
+  { key: 'campanhas', label: 'Anúncios' },
   { key: 'metricas', label: 'Resultados' },
-  { key: 'canais', label: 'Canais' },
+  { key: 'canais', label: 'Espaços e preços' },
   { key: 'vitrines', label: 'Vitrines e parceiros' },
 ]
 const LEGACY_PUBLICIDADE_TAB = {
   campaigns: 'campanhas',
-  advertisers: 'anunciantes',
+  advertisers: 'campanhas',
+  anunciantes: 'campanhas',
   metrics: 'metricas',
   commercial: 'vitrines',
   autonomous: 'canais',
 }
+// Favoritos/links antigos que apontavam direto para a aba "Anunciantes": continuam levando
+// a Anúncios, só que com o painel de anunciantes já aberto por cima.
+const ADVERTISER_PANEL_TAB_ALIASES = ['advertisers', 'anunciantes']
 
 // O rótulo da aba não repete o título "Preços e contratações" que CommercialEngineAdmin
 // já renderiza como <h2> -- evita o "Central comercial → Financeiro → Preços e
@@ -185,6 +193,16 @@ export default function AdminSponsoredAds() {
   const [editingAd, setEditingAd] = useState(null)
   const actionLock = useRef(false)
   const [busyAdId, setBusyAdId] = useState(null)
+  // Todos/Usuários/Institucionais (seção 6.1): um único filtro visual sobre os dois grupos
+  // que convivem na mesma aba -- não exige uma listagem unificada no backend, já que cada
+  // grupo mantém sua própria fonte/paginação (institucional via useAdminSponsoredAds,
+  // comercial via CommercialCampaignsPanel).
+  const [typeFilter, setTypeFilter] = useState('todos')
+  // Favorito antigo apontando direto para a aba "Anunciantes": abre o painel por cima de
+  // Anúncios, em vez de uma aba própria que não existe mais.
+  const [advertiserPanelOpen, setAdvertiserPanelOpen] = useState(
+    ADVERTISER_PANEL_TAB_ALIASES.includes(requestedTab)
+  )
 
   // Trocar de área deve posicionar o conteúdo novo logo abaixo do header fixo, nunca
   // deixar o scroll residual de uma lista longa da área anterior.
@@ -225,6 +243,8 @@ export default function AdminSponsoredAds() {
     }
   }
 
+  const institutionalAds = ads.filter((ad) => !ad.commercial)
+
   async function handleActive(ad, active) {
     if (actionLock.current) return
     actionLock.current = true
@@ -250,9 +270,10 @@ export default function AdminSponsoredAds() {
         </Heading>
         {area === 'publicidade' &&
           tab === 'campanhas' &&
+          typeFilter !== 'usuarios' &&
           !formOpen &&
           !editingAd &&
-          (loading || error || ads.length > 0) && (
+          (loading || error || institutionalAds.length > 0) && (
             <Button leadingVisual={PlusIcon} variant="primary" onClick={() => setFormOpen(true)}>
               Novo
             </Button>
@@ -411,10 +432,20 @@ export default function AdminSponsoredAds() {
         </Box>
       )}
 
-      {area === 'publicidade' && tab === 'anunciantes' && (
-        <Suspense fallback={<Spinner />}>
-          <AdvertiserAdmin />
-        </Suspense>
+      {advertiserPanelOpen && (
+        <Box sx={{ border: '1px solid', borderColor: 'border.default', borderRadius: 2, p: 3, mb: 3 }}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
+            <Heading as="h2" sx={{ fontSize: 2, m: 0 }}>
+              Gerenciar anunciantes
+            </Heading>
+            <Button size="small" onClick={() => setAdvertiserPanelOpen(false)}>
+              Fechar
+            </Button>
+          </Box>
+          <Suspense fallback={<Spinner />}>
+            <AdvertiserAdmin />
+          </Suspense>
+        </Box>
       )}
 
       {area === 'publicidade' && tab === 'campanhas' && (
@@ -423,125 +454,147 @@ export default function AdminSponsoredAds() {
             A situação indica disponibilidade para entrega; impressões registradas aparecem em
             Resultados.
           </Text>
-          {formOpen && (
-            <InstitutionalAdForm
-              communities={communities}
-              hasMoreCommunities={hasMoreCommunities}
-              loadMoreCommunities={loadMoreCommunities}
-              onSubmit={handleCreate}
-              onCancel={() => setFormOpen(false)}
-            />
-          )}
-          {editingAd && (
-            <InstitutionalAdForm
-              initialValue={editingAd}
-              communities={communities}
-              hasMoreCommunities={hasMoreCommunities}
-              loadMoreCommunities={loadMoreCommunities}
-              onSubmit={handleUpdate}
-              onCancel={() => setEditingAd(null)}
-            />
-          )}
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, alignItems: 'center', mb: 3 }}>
+            {[
+              { value: 'todos', label: 'Todos' },
+              { value: 'usuarios', label: 'Usuários' },
+              { value: 'institucionais', label: 'Institucionais' },
+            ].map((item) => (
+              <Button
+                key={item.value}
+                size="small"
+                aria-pressed={typeFilter === item.value}
+                variant={typeFilter === item.value ? 'primary' : 'default'}
+                onClick={() => setTypeFilter(item.value)}
+              >
+                {item.label}
+              </Button>
+            ))}
+            <Button size="small" onClick={() => setAdvertiserPanelOpen(true)}>
+              Gerenciar anunciantes
+            </Button>
+          </Box>
 
-          {loading && <Spinner sx={{ display: 'block', mx: 'auto', my: 5 }} />}
-          <ErrorState error={error} onRetry={refresh} />
-
-          {!loading && !error && ads.length === 0 && !formOpen && !editingAd && (
-            <Blankslate>
-              <Blankslate.Visual>
-                <MegaphoneIcon size={24} />
-              </Blankslate.Visual>
-              <Blankslate.Heading>Nenhum anúncio criado</Blankslate.Heading>
-              <Blankslate.PrimaryAction onClick={() => setFormOpen(true)}>
-                Criar anúncio
-              </Blankslate.PrimaryAction>
-            </Blankslate>
+          {typeFilter !== 'institucionais' && (
+            <Box sx={{ mb: 4 }}>
+              <Heading as="h2" sx={{ fontSize: 1, color: 'fg.muted', mb: 2 }}>
+                Anúncios de usuários
+              </Heading>
+              <Suspense fallback={<Spinner aria-label="Carregando anúncios de usuários" />}>
+                <CommercialCampaignsPanel />
+              </Suspense>
+            </Box>
           )}
 
-          {ads.length > 0 && (
-            <Box
-              sx={{
-                border: '1px solid',
-                borderColor: 'border.default',
-                borderRadius: 2,
-                overflow: 'hidden',
-              }}
-            >
-              {ads.map((ad, index) => (
+          {typeFilter !== 'usuarios' && (
+            <Box>
+              {typeFilter === 'todos' && (
+                <Heading as="h2" sx={{ fontSize: 1, color: 'fg.muted', mb: 2 }}>
+                  Anúncios institucionais
+                </Heading>
+              )}
+              {formOpen && (
+                <InstitutionalAdForm
+                  communities={communities}
+                  hasMoreCommunities={hasMoreCommunities}
+                  loadMoreCommunities={loadMoreCommunities}
+                  onSubmit={handleCreate}
+                  onCancel={() => setFormOpen(false)}
+                />
+              )}
+              {editingAd && (
+                <InstitutionalAdForm
+                  initialValue={editingAd}
+                  communities={communities}
+                  hasMoreCommunities={hasMoreCommunities}
+                  loadMoreCommunities={loadMoreCommunities}
+                  onSubmit={handleUpdate}
+                  onCancel={() => setEditingAd(null)}
+                />
+              )}
+
+              {loading && <Spinner sx={{ display: 'block', mx: 'auto', my: 5 }} />}
+              <ErrorState error={error} onRetry={refresh} />
+
+              {!loading && !error && institutionalAds.length === 0 && !formOpen && !editingAd && (
+                <Blankslate>
+                  <Blankslate.Visual>
+                    <MegaphoneIcon size={24} />
+                  </Blankslate.Visual>
+                  <Blankslate.Heading>Nenhum anúncio institucional criado</Blankslate.Heading>
+                  <Blankslate.PrimaryAction onClick={() => setFormOpen(true)}>
+                    Criar anúncio
+                  </Blankslate.PrimaryAction>
+                </Blankslate>
+              )}
+
+              {institutionalAds.length > 0 && (
                 <Box
-                  key={ad.id}
                   sx={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 2,
-                    px: 3,
-                    py: 2,
-                    borderTop: index === 0 ? 'none' : '1px solid',
+                    border: '1px solid',
                     borderColor: 'border.default',
+                    borderRadius: 2,
+                    overflow: 'hidden',
                   }}
                 >
-                  <Box sx={{ flex: 1, minWidth: 0 }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
-                      <Text sx={{ fontWeight: 'bold' }}>{ad.title}</Text>
-                      <Label variant={ad.commercial ? 'attention' : 'accent'}>
-                        {ad.commercial ? 'Comercial' : 'Institucional'}
-                      </Label>
-                      {!ad.commercial && (
-                        <Label variant={DELIVERY_STATUS[ad.deliveryStatus]?.variant || 'secondary'}>
-                          {DELIVERY_STATUS[ad.deliveryStatus]?.label || 'Situação indisponível'}
-                        </Label>
-                      )}
-                    </Box>
-                    <Text sx={{ fontSize: 0, color: 'fg.muted', overflowWrap: 'anywhere' }}>
-                      {ad.partnerName}
-                      {!ad.commercial &&
-                        (ad.placements || [])
-                          .map((place) => placeLabel(place, communities))
-                          .join(' · ')}
-                      {ad.expiresAt && ` · Expira em ${expiryLabel(ad.expiresAt)}`}
-                    </Text>
-                  </Box>
-                  {ad.commercial && (
-                    <Button
-                      as={Link}
-                      to="/admin/parcerias?area=publicidade&tab=anunciantes"
-                      size="small"
+                  {institutionalAds.map((ad, index) => (
+                    <Box
+                      key={ad.id}
+                      sx={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 2,
+                        px: 3,
+                        py: 2,
+                        borderTop: index === 0 ? 'none' : '1px solid',
+                        borderColor: 'border.default',
+                      }}
                     >
-                      Ver campanha
-                    </Button>
-                  )}
-                  {!ad.commercial && (
-                    <RowActionsMenu
-                      disabled={busyAdId !== null}
-                      actions={[
-                        {
-                          key: 'edit',
-                          label: 'Visualizar e editar',
-                          icon: PencilIcon,
-                          onSelect: () => setEditingAd(ad),
-                        },
-                        {
-                          key: 'active',
-                          label: ad.active ? 'Suspender' : 'Ativar',
-                          icon: MegaphoneIcon,
-                          onSelect: () => handleActive(ad, !ad.active),
-                        },
-                        ...(ad.deletable
-                          ? [
-                              {
-                                key: 'delete',
-                                label: 'Excluir',
-                                icon: TrashIcon,
-                                variant: 'danger',
-                                onSelect: () => handleDelete(ad),
-                              },
-                            ]
-                          : []),
-                      ]}
-                    />
-                  )}
+                      <Box sx={{ flex: 1, minWidth: 0 }}>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
+                          <Text sx={{ fontWeight: 'bold' }}>{ad.title}</Text>
+                          <Label variant={DELIVERY_STATUS[ad.deliveryStatus]?.variant || 'secondary'}>
+                            {DELIVERY_STATUS[ad.deliveryStatus]?.label || 'Situação indisponível'}
+                          </Label>
+                        </Box>
+                        <Text sx={{ fontSize: 0, color: 'fg.muted', overflowWrap: 'anywhere' }}>
+                          {ad.partnerName}
+                          {(ad.placements || []).map((place) => placeLabel(place, communities)).join(' · ')}
+                          {ad.expiresAt && ` · Expira em ${expiryLabel(ad.expiresAt)}`}
+                        </Text>
+                      </Box>
+                      <RowActionsMenu
+                        disabled={busyAdId !== null}
+                        actions={[
+                          {
+                            key: 'edit',
+                            label: 'Visualizar e editar',
+                            icon: PencilIcon,
+                            onSelect: () => setEditingAd(ad),
+                          },
+                          {
+                            key: 'active',
+                            label: ad.active ? 'Suspender' : 'Ativar',
+                            icon: MegaphoneIcon,
+                            onSelect: () => handleActive(ad, !ad.active),
+                          },
+                          ...(ad.deletable
+                            ? [
+                                {
+                                  key: 'delete',
+                                  label: 'Excluir',
+                                  icon: TrashIcon,
+                                  variant: 'danger',
+                                  onSelect: () => handleDelete(ad),
+                                },
+                              ]
+                            : []),
+                        ]}
+                      />
+                    </Box>
+                  ))}
                 </Box>
-              ))}
+              )}
             </Box>
           )}
         </Box>

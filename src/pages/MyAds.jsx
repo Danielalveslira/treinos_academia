@@ -1,13 +1,13 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Box, Heading, Select, Flash, Spinner, Text, UnderlineNav } from '@primer/react'
 import { useAuth } from '../hooks/useAuth'
 import { readCatalog } from '../features/adMetrics/api/advertisers.api'
-import { Button, FormControl, TextInput } from '@primer/react'
-import { createAdvertisingAccount } from '../services/advertisingService'
-import { commercialError } from '../utils/commercial'
+import { Blankslate } from '@primer/react/experimental'
+import { MegaphoneIcon } from '@primer/octicons-react'
 const AdvertisingCentral = lazy(() => import('../components/AdvertisingCentral'))
 const AdResultsPanel = lazy(() => import('../features/adMetrics/components/AdResultsPanel'))
+const CreateAdWizard = lazy(() => import('../components/advertising/CreateAdWizard'))
 
 // "Campanhas" (não "Meus anúncios" de novo) para não repetir o próprio título da página
 // logo abaixo do H1 -- a mesma informação duas vezes só ocupa espaço na tela pequena.
@@ -27,8 +27,10 @@ function AdvertiserPortal({ userId }) {
   const [resultsOpened, setResultsOpened] = useState(tab === 'results')
   const [accounts, setAccounts] = useState(null)
   const [error, setError] = useState('')
-  const [accountName, setAccountName] = useState('')
-  const accountLock = useRef(false)
+  // Sem conta ainda (seção 2.2): o próprio assistente de criação de anúncio coleta o nome do
+  // anunciante e cria a conta junto, em vez de uma tela de cadastro separada antes de "Criar
+  // anúncio".
+  const [newAccountWizard, setNewAccountWizard] = useState(false)
   useEffect(() => {
     let live = true
     readCatalog('list_advertiser_accounts')
@@ -68,37 +70,36 @@ function AdvertiserPortal({ userId }) {
         </Flash>
       )}
       {!accounts && <Spinner aria-label="Carregando contas" />}
-      {accounts?.length === 0 && !error && (
-        <Box
-          as="form"
-          onSubmit={async (e) => {
-            e.preventDefault()
-            if (accountLock.current) return
-            accountLock.current = true
-            try {
-              const id = await createAdvertisingAccount(accountName)
-              setAccounts(await readCatalog('list_advertiser_accounts'))
-              setParams({ accountId: id })
-            } catch (err) {
-              setError(commercialError(err))
-            } finally {
-              accountLock.current = false
-            }
-          }}
-        >
-          <FormControl required>
-            <FormControl.Label>Nome do anunciante</FormControl.Label>
-            <TextInput
-              block
-              maxLength={120}
-              value={accountName}
-              onChange={(e) => setAccountName(e.target.value)}
-            />
-          </FormControl>
-          <Button type="submit" disabled={!accountName.trim()} sx={{ mt: 2 }}>
-            Criar minha conta de anunciante
-          </Button>
-        </Box>
+      {accounts?.length === 0 && !error && !newAccountWizard && (
+        <Blankslate>
+          <Blankslate.Visual>
+            <MegaphoneIcon size={24} />
+          </Blankslate.Visual>
+          <Blankslate.Heading>Você ainda não tem anúncios</Blankslate.Heading>
+          <Blankslate.Description>
+            Crie seu primeiro anúncio para começar — sua conta de anunciante é criada junto,
+            sem telas extras.
+          </Blankslate.Description>
+          <Blankslate.PrimaryAction onClick={() => setNewAccountWizard(true)}>
+            Criar anúncio
+          </Blankslate.PrimaryAction>
+        </Blankslate>
+      )}
+      {accounts?.length === 0 && !error && newAccountWizard && (
+        <Suspense fallback={<Spinner aria-label="Carregando assistente de anúncio" />}>
+          <CreateAdWizard
+            accountId={null}
+            accountName=""
+            existingDraft={null}
+            onCancel={() => setNewAccountWizard(false)}
+            onDone={async (result) => {
+              setNewAccountWizard(false)
+              const refreshed = await readCatalog('list_advertiser_accounts')
+              setAccounts(refreshed)
+              if (result?.accountId) setParams({ accountId: result.accountId })
+            }}
+          />
+        </Suspense>
       )}
       {accounts?.length > 1 && (
         <Select

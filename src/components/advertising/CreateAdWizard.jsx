@@ -11,6 +11,7 @@ import {
   TextInput,
 } from '@primer/react'
 import {
+  createAdvertisingAccount,
   createAdvertisingCampaign,
   editAdvertisingCampaign,
   getAdvertisingSalesStatus,
@@ -50,7 +51,9 @@ const PLACEMENT_OPTIONS = [
 ]
 const NIL_CONTEXT = '00000000-0000-0000-0000-000000000000'
 const EMPTY_VALUES = { title: '', description: '', destination: '', media_id: null }
-const STEPS = ['Onde anunciar', 'Conteúdo', 'Revisar e enviar']
+// Duas etapas (seção 3 do prompt de simplificação): onde/por quanto tempo primeiro, conteúdo
+// depois -- o anunciante já sabe o custo aproximado antes de escrever qualquer coisa.
+const STEPS = ['Onde e por quanto tempo anunciar?', 'Monte seu anúncio']
 const STORAGE_PREFIX = 'evolutus:ad-wizard:'
 const GENERIC_MIN_DAYS = 1
 const GENERIC_MAX_DAYS = 3650
@@ -58,9 +61,10 @@ const AdImageEditor = lazy(() => import('./AdImageEditor'))
 
 // Isolado por usuário autenticado, conta, modo (criação vs. edição de um anúncio específico)
 // e, em edição, pelo próprio ad_id -- nunca cruza rascunhos de contas, usuários ou anúncios
-// diferentes (ver seção 6 do prompt de reestruturação).
+// diferentes. "new" cobre a janela antes de existir conta (seção 2.2): rara e curta o
+// suficiente para não precisar de uma chave por tentativa.
 function storageKey(uid, accountId, mode, adId) {
-  return `${STORAGE_PREFIX}${uid || 'anon'}:${accountId}:${mode}${adId ? `:${adId}` : ''}`
+  return `${STORAGE_PREFIX}${uid || 'anon'}:${accountId || 'new'}:${mode}${adId ? `:${adId}` : ''}`
 }
 function loadSaved(key) {
   try {
@@ -103,14 +107,22 @@ export default function CreateAdWizard({
 }) {
   const { user } = useAuth()
   const mode = existingDraft ? 'edit' : 'create'
-  const storageId = storageKey(user?.uid, accountId, mode, existingDraft?.ad_id)
+  // Sem conta ainda (primeiro anúncio, seção 2.2): o nome do anunciante é coletado aqui mesmo,
+  // na Etapa 1, em vez de uma tela separada antes de "Criar anúncio". A conta só é criada no
+  // envio final, junto com o resto -- nunca ao simples acesso ao assistente.
+  const [createdAccountId, setCreatedAccountId] = useState(null)
+  const effectiveAccountId = accountId || createdAccountId
+  const [advertiserName, setAdvertiserName] = useState('')
+  const storageId = storageKey(user?.uid, effectiveAccountId, mode, existingDraft?.ad_id)
   // Congelado na primeira renderização: nunca deve refletir os próprios saves que este
   // componente vai fazer depois. Edição sempre parte do servidor (existingDraft), nunca de um
   // sessionStorage potencialmente de outra sessão/edição -- é a causa raiz do bug de mistura
   // de rascunhos apontado no diagnóstico.
   const [resuming] = useState(() => (mode === 'create' ? loadSaved(storageId) : null))
 
-  const [step, setStep] = useState(mode === 'edit' ? 2 : resuming?.step || 1)
+  // Clamp: um sessionStorage salvo pelo assistente antigo de 3 etapas (aba aberta durante um
+  // deploy) não pode tentar resumir numa etapa 3 que não existe mais.
+  const [step, setStep] = useState(Math.min(resuming?.step || 1, STEPS.length))
   const [placement, setPlacement] = useState(
     existingDraft?.placements?.[0]?.code || resuming?.placement || ''
   )
@@ -149,7 +161,7 @@ export default function CreateAdWizard({
   const [error, setError] = useState('')
   const [submitted, setSubmitted] = useState(null)
   // Uma imagem recém-selecionada ainda não enviada ao servidor: só prévia local, liberada ao
-  // trocar/remover/desmontar. O envio real só acontece ao avançar da Etapa 2 (seção 5.2.2).
+  // trocar/remover/desmontar. O envio real só acontece no envio final (seção 3, Etapa 2).
   const [pendingImage, setPendingImage] = useState(null)
   const [editingFile, setEditingFile] = useState(null)
   const [loadingImage, setLoadingImage] = useState(false)
@@ -253,6 +265,13 @@ export default function CreateAdWizard({
     ? communities.find((c) => c.id === communityId)?.name || null
     : null
   const localDisplay = communityName ? `${placementDisplay} · ${communityName}` : placementDisplay
+  // Posicionamento é imutável assim que o rascunho existe (edit_advertising_campaign não tem
+  // parâmetro de posicionamento) -- cobre tanto o modo edição (sempre começa com um rascunho
+  // já persistido) quanto uma criação que já tenha sido enviada antes (não deveria acontecer,
+  // já que o envio encerra o assistente, mas o guard custa nada e deixa a regra explícita).
+  const placementLocked = Boolean(draft)
+  const needsAccountCreation = !effectiveAccountId
+  const advertiserNameValid = !needsAccountCreation || advertiserName.trim().length > 0
 
   // Tarifa vigente: em edição, já vem resolvida pela mesma campanha em get_advertising_campaigns;
   // em criação, vem da leitura fina por posicionamento (advertising_sales_status). Faixa de dias
@@ -350,20 +369,27 @@ export default function CreateAdWizard({
     }
   }
 
-  // Cria o rascunho (se ainda não existir) e envia a imagem pendente (se houver) coordenados
-  // com o avanço de etapa -- nunca ao simples acesso à tela, e nunca exigindo um botão
-  // "Salvar dados" separado só para desbloquear o upload (seção 5.2.2 do prompt).
-  async function commitContentAndAdvance() {
-    if (lock.current) return
+  // Cria a conta (se ainda não existir), o rascunho, envia a imagem pendente (se houver) e
+  // submete para aprovação, tudo numa única ação explícita -- a duração já foi escolhida na
+  // Etapa 1, então não há mais uma chamada intermediária "salvar sem enviar" seguida de uma
+  // segunda chamada só para enviar (como no assistente antigo de 3 etapas): edit_advertising_
+  // campaign já aceita título/descrição/mídia/dias/submit juntos numa única chamada.
+  async function submitForApproval() {
+    if (lock.current || busy || !minimumContentValid || !daysValid) return
     lock.current = true
     setBusy(true)
     setError('')
     try {
+      let currentAccountId = effectiveAccountId
+      if (!currentAccountId) {
+        currentAccountId = await createAdvertisingAccount(advertiserName.trim())
+        setCreatedAccountId(currentAccountId)
+      }
       let current = draft
       if (!current) {
         intent.current ||= crypto.randomUUID()
         const ad_id = await createAdvertisingCampaign(
-          accountId,
+          currentAccountId,
           { placement, communityId, ...values },
           intent.current
         )
@@ -379,31 +405,12 @@ export default function CreateAdWizard({
           uploadedImage.current = { file: pendingImage.file, mediaId: media_id }
         }
       }
-      const result = await editAdvertisingCampaign(current, { ...values, media_id }, false)
+      const result = await editAdvertisingCampaign(current, { ...values, media_id }, true, desiredDays)
       uploadedImage.current = null
-      setDraft({ ad_id: current.ad_id, version: result.version })
-      if (pendingImage) setPendingImage(null)
-      setValues((v) => ({ ...v, media_id }))
-      setStep(3)
-    } catch (e) {
-      if (!draft && e?.message === 'IDEMPOTENCY_CONFLICT') intent.current = null
-      setError(commercialError(e))
-    } finally {
-      lock.current = false
-      setBusy(false)
-    }
-  }
-
-  async function submitForApproval() {
-    if (lock.current || !draft || !daysValid) return
-    lock.current = true
-    setBusy(true)
-    setError('')
-    try {
-      const result = await editAdvertisingCampaign(draft, values, true, desiredDays)
-      setSubmitted(result)
+      setSubmitted({ ...result, accountId: currentAccountId })
       clearProgress(storageId)
     } catch (e) {
+      if (!draft && e?.message === 'IDEMPOTENCY_CONFLICT') intent.current = null
       setError(commercialError(e))
     } finally {
       lock.current = false
@@ -436,7 +443,7 @@ export default function CreateAdWizard({
       </Heading>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 3 }}>
         <Text as="p" sx={{ fontSize: 0, color: 'fg.muted' }}>
-          Etapa {step} de 3
+          Etapa {step} de {STEPS.length}
         </Text>
         {mode === 'create' && (
           <Text
@@ -456,80 +463,170 @@ export default function CreateAdWizard({
 
       {step === 1 && (
         <Box>
-          {!salesStatus && !salesError && <Spinner size="small" />}
-          {salesError && (
-            <Flash variant="danger">
-              Não foi possível consultar os espaços disponíveis. Reabra o assistente para tentar
-              novamente.
-            </Flash>
-          )}
-          {salesStatus && availableOptions.length === 0 && (
-            <Text>Nenhum espaço disponível para contratação agora.</Text>
-          )}
-          {availableOptions.map((opt) => (
-            <Box
-              key={opt.code}
-              as="button"
-              type="button"
-              aria-label={`Selecionar posicionamento ${opt.title}`}
-              aria-pressed={placement === opt.code}
-              onClick={() => setPlacement(opt.code)}
-              sx={{
-                display: 'block',
-                width: '100%',
-                textAlign: 'left',
-                bg: placement === opt.code ? 'accent.subtle' : 'canvas.subtle',
-                border: '1px solid',
-                borderColor: placement === opt.code ? 'accent.emphasis' : 'border.default',
-                borderRadius: 2,
-                p: 3,
-                mb: 2,
-                cursor: 'pointer',
-              }}
-            >
-              <Text as="p" sx={{ fontWeight: 'bold' }}>
-                {opt.title}
-              </Text>
-              <Text as="p" sx={{ fontSize: 0, color: 'fg.muted' }}>
-                {opt.description}
-              </Text>
-              {opt.tariff && (
-                <Text as="p" sx={{ fontSize: 0, color: 'fg.muted', mt: 1 }}>
-                  {opt.tariff.price} EvoCash/dia · {opt.tariff.minDays} a {opt.tariff.maxDays} dias
-                </Text>
-              )}
-            </Box>
-          ))}
-          {communityRequired && (
-            <FormControl required sx={{ mt: 2 }}>
-              <FormControl.Label>Comunidade que você administra</FormControl.Label>
-              <Select
+          {needsAccountCreation && (
+            <FormControl required sx={{ mb: 3 }}>
+              <FormControl.Label>Nome do anunciante</FormControl.Label>
+              <TextInput
                 block
-                aria-label="Comunidade que você administra"
-                value={communityId}
-                onChange={(e) => setCommunityId(e.target.value)}
-              >
-                <Select.Option value="">Selecione sua comunidade</Select.Option>
-                {communities.map((c) => (
-                  <Select.Option key={c.id} value={c.id}>
-                    {c.name}
-                  </Select.Option>
-                ))}
-              </Select>
-              {communityId && <CommunityAdvertisingPermissions communityId={communityId} />}
+                aria-label="Nome do anunciante"
+                maxLength={120}
+                placeholder="Como sua empresa/marca aparece para você"
+                value={advertiserName}
+                onChange={(e) => setAdvertiserName(e.target.value)}
+              />
+              <FormControl.Caption>
+                Cria sua conta de anunciante junto com este anúncio. Você pode gerenciá-la depois.
+              </FormControl.Caption>
             </FormControl>
           )}
+          {placementLocked ? (
+            <Box sx={{ p: 2, bg: 'canvas.subtle', borderRadius: 2, mb: 2 }}>
+              <Text as="p" sx={{ fontSize: 0, color: 'fg.muted' }}>
+                Local (não pode ser alterado depois de salvo)
+              </Text>
+              <Text as="p" sx={{ fontWeight: 'bold' }}>
+                {localDisplay}
+              </Text>
+            </Box>
+          ) : (
+            <>
+              {!salesStatus && !salesError && <Spinner size="small" />}
+              {salesError && (
+                <Flash variant="danger">
+                  Não foi possível consultar os espaços disponíveis. Reabra o assistente para
+                  tentar novamente.
+                </Flash>
+              )}
+              {salesStatus && availableOptions.length === 0 && (
+                <Text>Nenhum espaço disponível para contratação agora.</Text>
+              )}
+              {availableOptions.map((opt) => (
+                <Box
+                  key={opt.code}
+                  as="button"
+                  type="button"
+                  aria-label={`Selecionar posicionamento ${opt.title}`}
+                  aria-pressed={placement === opt.code}
+                  onClick={() => setPlacement(opt.code)}
+                  sx={{
+                    display: 'block',
+                    width: '100%',
+                    textAlign: 'left',
+                    bg: placement === opt.code ? 'accent.subtle' : 'canvas.subtle',
+                    border: '1px solid',
+                    borderColor: placement === opt.code ? 'accent.emphasis' : 'border.default',
+                    borderRadius: 2,
+                    p: 3,
+                    mb: 2,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Text as="p" sx={{ fontWeight: 'bold' }}>
+                    {opt.title}
+                  </Text>
+                  <Text as="p" sx={{ fontSize: 0, color: 'fg.muted' }}>
+                    {opt.description}
+                  </Text>
+                  {opt.tariff && (
+                    <Text as="p" sx={{ fontSize: 0, color: 'fg.muted', mt: 1 }}>
+                      {opt.tariff.price} EvoCash/dia · {opt.tariff.minDays} a {opt.tariff.maxDays} dias
+                    </Text>
+                  )}
+                </Box>
+              ))}
+              {communityRequired && (
+                <FormControl required sx={{ mt: 2 }}>
+                  <FormControl.Label>Comunidade que você administra</FormControl.Label>
+                  <Select
+                    block
+                    aria-label="Comunidade que você administra"
+                    value={communityId}
+                    onChange={(e) => setCommunityId(e.target.value)}
+                  >
+                    <Select.Option value="">Selecione sua comunidade</Select.Option>
+                    {communities.map((c) => (
+                      <Select.Option key={c.id} value={c.id}>
+                        {c.name}
+                      </Select.Option>
+                    ))}
+                  </Select>
+                  {communityId && <CommunityAdvertisingPermissions communityId={communityId} />}
+                </FormControl>
+              )}
+            </>
+          )}
+
+          <FormControl required sx={{ mt: 3 }}>
+            <FormControl.Label>Por quantos dias você deseja anunciar?</FormControl.Label>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+              <Button
+                type="button"
+                aria-label="Diminuir um dia"
+                disabled={busy || (parsedDays ?? minDays) <= minDays}
+                onClick={() => stepDays(-1)}
+              >
+                −
+              </Button>
+              <TextInput
+                aria-label="Quantidade de dias"
+                sx={{ width: 100 }}
+                inputMode="numeric"
+                value={daysInput}
+                onChange={(e) => setDaysInput(e.target.value.replace(/[^0-9]/g, ''))}
+                validationStatus={daysError ? 'error' : undefined}
+              />
+              <Button
+                type="button"
+                aria-label="Aumentar um dia"
+                disabled={busy || (parsedDays ?? minDays) >= maxDays}
+                onClick={() => stepDays(1)}
+              >
+                +
+              </Button>
+            </Box>
+            {daysError ? (
+              <FormControl.Validation variant="error">{daysError}</FormControl.Validation>
+            ) : (
+              <FormControl.Caption>
+                Faixa autorizada agora: {minDays} a {maxDays} dias.
+              </FormControl.Caption>
+            )}
+          </FormControl>
+
+          {tariff?.price ? (
+            <Box sx={{ p: 2, bg: 'canvas.subtle', borderRadius: 2, mt: 2 }}>
+              <Text as="p">Preço: {tariff.price} EvoCash/dia</Text>
+              {estimatedTotal != null && (
+                <Text as="p" sx={{ fontWeight: 'bold' }}>
+                  Total estimado: {estimatedTotal} EvoCash
+                </Text>
+              )}
+              <Text as="p" sx={{ fontSize: 0, color: 'fg.muted', mt: 1 }}>
+                Esta é apenas uma estimativa: ela não reserva espaço nem garante este preço no
+                futuro. O valor definitivo só é confirmado na contratação, após a aprovação.
+              </Text>
+            </Box>
+          ) : (
+            <Text as="p" sx={{ fontSize: 0, color: 'fg.muted', mt: 2 }}>
+              Não há tarifa vigente para calcular uma estimativa agora. Isso não impede o envio
+              para aprovação.
+            </Text>
+          )}
+
           <Box sx={{ display: 'flex', gap: 2, mt: 3 }}>
             {onCancel && <Button onClick={onCancel}>Cancelar</Button>}
             <Button
               variant="primary"
               disabled={
-                !availableOptions.some((opt) => opt.code === placement) ||
-                (communityRequired && !communityId)
+                !advertiserNameValid ||
+                !daysValid ||
+                (!placementLocked &&
+                  (!availableOptions.some((opt) => opt.code === placement) ||
+                    (communityRequired && !communityId)))
               }
               onClick={() => setStep(2)}
             >
-              Avançar
+              Continuar
             </Button>
           </Box>
         </Box>
@@ -631,7 +728,7 @@ export default function CreateAdWizard({
               </Box>
               {displayImage?.kind === 'local' && (
                 <Text as="p" sx={{ fontSize: 0, color: 'fg.muted', mt: 1 }}>
-                  Ainda não enviada — será enviada ao avançar.
+                  Ainda não enviada — será enviada ao enviar para aprovação.
                 </Text>
               )}
             </FormControl>
@@ -644,115 +741,33 @@ export default function CreateAdWizard({
           <Box sx={{ my: 3 }}>
             <AdvertisingCreativePreview
               placements={previewPlacements}
-              partnerName={accountName}
+              partnerName={accountName || advertiserName}
               title={values.title}
               description={values.description}
               mediaId={displayImage?.kind === 'remote' ? displayImage.id : null}
               imageUrl={displayImage?.kind === 'local' ? displayImage.url : null}
             />
           </Box>
-          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2 }}>
-            {/* Placement is immutable once the draft exists (edit_advertising_campaign has
-               no placement parameter), so going back to change it only makes sense before
-               the first save. */}
-            {mode === 'create' && !draft && <Button onClick={() => setStep(1)}>Voltar</Button>}
-            {onCancel && <Button onClick={onCancel}>Cancelar</Button>}
-            <Button
-              variant="primary"
-              aria-label="Avançar"
-              disabled={busy || !minimumContentValid}
-              onClick={commitContentAndAdvance}
-            >
-              {busy ? <Spinner size="small" /> : 'Avançar'}
-            </Button>
-          </Box>
-        </Box>
-      )}
 
-      {step === 3 && (
-        <Box>
-          <Box sx={{ p: 2, bg: 'canvas.subtle', borderRadius: 2, mb: 3 }}>
+          <Box sx={{ p: 2, bg: 'canvas.subtle', borderRadius: 2, my: 3 }}>
             <Text as="p">Local: {localDisplay}</Text>
-            <Text as="p" sx={{ overflowWrap: 'anywhere' }}>
-              Destino: {values.destination}
+            <Text as="p">
+              Duração: {desiredDays} {desiredDays === 1 ? 'dia' : 'dias'}
+              {estimatedTotal != null && ` · Total estimado: ${estimatedTotal} EvoCash`}
+            </Text>
+            <Text as="p" sx={{ fontSize: 0, color: 'fg.muted', mt: 1 }}>
+              Enviar para aprovação é gratuito. A cobrança só acontece após a aprovação e sua
+              confirmação.
             </Text>
           </Box>
-          <AdvertisingCreativePreview
-            placements={previewPlacements}
-            partnerName={accountName}
-            title={values.title}
-            description={values.description}
-            mediaId={values.media_id}
-          />
 
-          <FormControl required sx={{ mt: 3 }}>
-            <FormControl.Label>Por quantos dias você deseja anunciar?</FormControl.Label>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-              <Button
-                type="button"
-                aria-label="Diminuir um dia"
-                disabled={busy || (parsedDays ?? minDays) <= minDays}
-                onClick={() => stepDays(-1)}
-              >
-                −
-              </Button>
-              <TextInput
-                aria-label="Quantidade de dias"
-                sx={{ width: 100 }}
-                inputMode="numeric"
-                value={daysInput}
-                onChange={(e) => setDaysInput(e.target.value.replace(/[^0-9]/g, ''))}
-                validationStatus={daysError ? 'error' : undefined}
-              />
-              <Button
-                type="button"
-                aria-label="Aumentar um dia"
-                disabled={busy || (parsedDays ?? minDays) >= maxDays}
-                onClick={() => stepDays(1)}
-              >
-                +
-              </Button>
-            </Box>
-            {daysError ? (
-              <FormControl.Validation variant="error">{daysError}</FormControl.Validation>
-            ) : (
-              <FormControl.Caption>
-                Faixa autorizada agora: {minDays} a {maxDays} dias.
-              </FormControl.Caption>
-            )}
-          </FormControl>
-
-          {tariff?.price ? (
-            <Box sx={{ p: 2, bg: 'canvas.subtle', borderRadius: 2, mt: 2 }}>
-              <Text as="p">Preço: {tariff.price} EvoCash/dia</Text>
-              {estimatedTotal != null && (
-                <Text as="p" sx={{ fontWeight: 'bold' }}>
-                  Total estimado: {estimatedTotal} EvoCash
-                </Text>
-              )}
-              <Text as="p" sx={{ fontSize: 0, color: 'fg.muted', mt: 1 }}>
-                Esta é apenas uma estimativa: ela não reserva espaço nem garante este preço no
-                futuro. O valor definitivo só é confirmado na contratação, após a aprovação.
-              </Text>
-            </Box>
-          ) : (
-            <Text as="p" sx={{ fontSize: 0, color: 'fg.muted', mt: 2 }}>
-              Não há tarifa vigente para calcular uma estimativa agora. Isso não impede o envio
-              para aprovação.
-            </Text>
-          )}
-
-          <Text as="p" sx={{ fontSize: 0, color: 'fg.muted', mt: 3, mb: 2 }}>
-            Enviar para aprovação é gratuito. Você só utiliza EvoCash depois de confirmar a
-            contratação.
-          </Text>
-          <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap' }}>
-            <Button onClick={() => setStep(2)}>Voltar</Button>
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2 }}>
+            <Button onClick={() => setStep(1)}>Voltar</Button>
             {onCancel && <Button onClick={onCancel}>Cancelar</Button>}
             <Button
               variant="primary"
               aria-label="Enviar para aprovação"
-              disabled={busy || !daysValid}
+              disabled={busy || !minimumContentValid || !daysValid}
               onClick={submitForApproval}
             >
               {busy ? <Spinner size="small" /> : 'Enviar para aprovação'}

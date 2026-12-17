@@ -135,6 +135,30 @@ test('reading campaigns forwards the account, cursor and status filter, matching
   ])
 })
 
+test('reading a single campaign by id forwards p_ad_id and unwraps the one-row array', async () => {
+  globalThis.__adsCalls = []
+  const originalRpc = globalThis.__adsClient.rpc
+  globalThis.__adsClient.rpc = async (name, args) => {
+    globalThis.__adsCalls.push({ name, args })
+    return { data: [{ ad_id: 'ad-9', title: 'Campanha 9' }], error: null }
+  }
+  const found = await service.getAdvertisingCampaignById('account-1', 'ad-9')
+  assert.deepEqual(globalThis.__adsCalls, [
+    { name: 'get_advertising_campaigns', args: { p_account: 'account-1', p_ad_id: 'ad-9' } },
+  ])
+  assert.deepEqual(found, { ad_id: 'ad-9', title: 'Campanha 9' })
+  globalThis.__adsClient.rpc = originalRpc
+})
+
+test('reading a single campaign by id returns null, not throwing, when nothing matches', async () => {
+  globalThis.__adsCalls = []
+  const originalRpc = globalThis.__adsClient.rpc
+  globalThis.__adsClient.rpc = async () => ({ data: [], error: null })
+  const found = await service.getAdvertisingCampaignById('account-1', 'ad-missing')
+  assert.equal(found, null)
+  globalThis.__adsClient.rpc = originalRpc
+})
+
 test('reading the campaigns summary forwards only the account', async () => {
   globalThis.__adsCalls = []
   await service.getAdvertisingCampaignsSummary('account-1')

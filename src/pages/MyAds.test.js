@@ -16,13 +16,19 @@ let mount
 
 const STUBS = {
   'use-auth': `export function useAuth() { return { user: { uid: 'advertiser-1' } } }`,
-  'advertising-service': `export async function createAdvertisingAccount() { return 'acc-1' }`,
   'advertisers-api': `export async function readCatalog(name) {
     if (name === 'list_advertiser_accounts')
-      return [{ id: 'acc-1', name: 'Minha conta', active: true, can_manage: true }]
+      return globalThis.__accountsList || [{ id: 'acc-1', name: 'Minha conta', active: true, can_manage: true }]
     globalThis.__resultsRpcCalls = (globalThis.__resultsRpcCalls || 0) + 1
     return []
   }`,
+  'create-ad-wizard': `import { createElement } from 'react'
+    export default function CreateAdWizardStub({ accountId, onCancel }) {
+      return createElement('div', { 'data-testid': 'wizard' }, [
+        createElement('span', { key: 't' }, accountId ? 'WIZARD_WITH_ACCOUNT' : 'WIZARD_NO_ACCOUNT'),
+        createElement('button', { key: 'c', onClick: onCancel }, 'Cancelar'),
+      ])
+    }`,
   'advertising-central': `import { useEffect, createElement } from 'react'
     export default function AdvertisingCentralStub() {
       useEffect(() => { globalThis.__campaignsMounts = (globalThis.__campaignsMounts || 0) + 1 }, [])
@@ -63,6 +69,10 @@ before(async () => {
           const root = renderer.root
           return {
             text: () => textOf(renderer.toJSON()),
+            clickButton: (label) => {
+              const item = root.findAll((n) => n.type === 'button' && textOf(n).trim() === label)[0]
+              act(() => item.props.onClick())
+            },
             selectTab: (label) => {
               const item = root.findAll((n) => typeof n.props.onSelect === 'function' && textOf(n).includes(label))[0]
               act(() => item.props.onSelect({ preventDefault() {} }))
@@ -90,13 +100,13 @@ before(async () => {
         name: 'my-ads-test-stubs',
         setup(b) {
           b.onResolve({ filter: /hooks\/useAuth$/ }, () => ({ path: 'use-auth', namespace: 'stub' }))
-          b.onResolve({ filter: /services\/advertisingService$/ }, () => ({
-            path: 'advertising-service',
-            namespace: 'stub',
-          }))
           b.onResolve({ filter: /advertisers\.api$/ }, () => ({ path: 'advertisers-api', namespace: 'stub' }))
           b.onResolve({ filter: /components\/AdvertisingCentral$/ }, () => ({
             path: 'advertising-central',
+            namespace: 'stub',
+          }))
+          b.onResolve({ filter: /components\/advertising\/CreateAdWizard$/ }, () => ({
+            path: 'create-ad-wizard',
             namespace: 'stub',
           }))
           b.onResolve({ filter: /AdResultsPanel$/ }, () => ({
@@ -168,5 +178,17 @@ test('deep-linking straight into ?tab=results opens Resultados without a Campanh
   await tick()
   assert.match(page.text(), /RESULTS_TAB_MARKER/)
   assert.equal(page.resultsMounts(), 1)
+  page.unmount()
+})
+
+test('sem conta ainda: oferece "Criar anúncio" direto, sem um cadastro separado antes do assistente', async () => {
+  globalThis.__accountsList = []
+  const page = mount('/meus-anuncios')
+  await waitForText(page, 'Você ainda não tem anúncios')
+  assert.doesNotMatch(page.text(), /WIZARD_NO_ACCOUNT/, 'o assistente só abre ao clicar em Criar anúncio')
+  page.clickButton('Criar anúncio')
+  await tick()
+  assert.match(page.text(), /WIZARD_NO_ACCOUNT/, 'o assistente abre sem accountId -- a conta é criada nele, não antes')
+  globalThis.__accountsList = null
   page.unmount()
 })

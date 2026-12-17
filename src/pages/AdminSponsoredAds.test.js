@@ -51,6 +51,8 @@ const STUBS = {
     export default function SupplierInfoGateAdmin() { return createElement('div', { 'data-testid': 'supplier-info-gate-admin' }, 'Avançado: identificação do fornecedor (real)') }`,
   AdvertiserAdmin: `import { createElement } from 'react'
     export default function AdvertiserAdmin() { return createElement('div', { 'data-testid': 'advertiser-admin' }, 'Anunciantes (real)') }`,
+  CommercialCampaignsPanel: `import { createElement } from 'react'
+    export default function CommercialCampaignsPanel() { return createElement('div', { 'data-testid': 'commercial-campaigns-panel' }, 'Anúncios de usuários (real)') }`,
 }
 
 before(async () => {
@@ -80,6 +82,10 @@ before(async () => {
           return {
             text: () => textOf(renderer.toJSON()),
             hasNovo: () => root.findAll((n) => n.type === 'button' && textOf(n).trim() === 'Novo').length > 0,
+            clickButton: (label) => {
+              const item = root.findAll((n) => n.type === 'button' && textOf(n).trim() === label)[0]
+              act(() => item.props.onClick())
+            },
             tabs: () => root.findAll((n) => n.props && n.props['aria-current'] !== undefined || (n.props && n.props.onSelect && n.type === 'button')),
             selectTab: (label) => {
               const item = root.findAll((n) => typeof n.props.onSelect === 'function' && textOf(n).includes(label))[0]
@@ -167,7 +173,7 @@ test('link legado de Campanhas e aba Resultados preservam a navegação e o cach
   assert.match(page.text(), /métricas de admin-1 \/ 1 campanhas/)
   assert.equal(page.hasNovo(), false, '+ Novo só aparece em Campanhas')
   assert.equal(page.wrapperHidden('metrics-tab'), false)
-  page.selectTab('Campanhas')
+  page.selectTab('Anúncios')
   await tick()
   assert.equal(page.hasNovo(), true)
   assert.equal(
@@ -226,6 +232,42 @@ test('lista vazia oferece um único caminho de criação', async () => {
   assert.match(page.text(), /Criar anúncio/)
   page.unmount()
   delete globalThis.__adminAdsOverride
+})
+
+// Seção 6.1 do prompt de simplificação: Anúncios unifica institucionais + de usuários numa
+// única aba, com um filtro de tipo -- não duas abas separadas como antes.
+test('Anúncios: filtro Todos mostra institucionais e de usuários; filtros isolam cada grupo', async () => {
+  const page = mount('/admin/parcerias?tab=campaigns')
+  await tick()
+  assert.match(page.text(), /Oferta/, 'Todos: institucional aparece')
+  assert.match(page.text(), /Anúncios de usuários \(real\)/, 'Todos: painel comercial aparece')
+  page.clickButton('Institucionais')
+  await tick()
+  assert.match(page.text(), /Oferta/)
+  assert.doesNotMatch(page.text(), /Anúncios de usuários \(real\)/)
+  assert.equal(page.hasNovo(), true, 'Novo continua disponível em Institucionais')
+  page.clickButton('Usuários')
+  await tick()
+  assert.doesNotMatch(page.text(), /Oferta/)
+  assert.match(page.text(), /Anúncios de usuários \(real\)/)
+  assert.equal(page.hasNovo(), false, 'Novo não aparece quando só os anúncios de usuários estão visíveis')
+  page.unmount()
+})
+
+test('"Gerenciar anunciantes" abre o painel sem sair da aba Anúncios; o link legado faz o mesmo direto', async () => {
+  const page = mount('/admin/parcerias?tab=campaigns')
+  await tick()
+  assert.doesNotMatch(page.text(), /Anunciantes \(real\)/)
+  page.clickButton('Gerenciar anunciantes')
+  await tick()
+  assert.match(page.text(), /Anunciantes \(real\)/)
+  page.unmount()
+
+  const legacy = mount('/admin/parcerias?area=publicidade&tab=anunciantes')
+  await tick()
+  assert.match(legacy.text(), /Anunciantes \(real\)/, 'favorito antigo de ?tab=anunciantes abre o painel por cima de Anúncios')
+  assert.match(legacy.text(), /Oferta/, 'a aba por baixo continua sendo Anúncios, não uma aba própria')
+  legacy.unmount()
 })
 
 // PR1: Publicidade > Vitrines e Financeiro (motor/avançado) renderizam o conteúdo real

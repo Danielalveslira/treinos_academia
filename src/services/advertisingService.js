@@ -8,6 +8,12 @@ export const createAdvertisingAccount = (name) =>
   rpc('create_advertising_account', { p_name: name })
 export const getAdvertisingCampaigns = (accountId, after = null, status = null) =>
   rpc('get_advertising_campaigns', { p_account: accountId, p_after: after, p_status: status })
+// Deep link por id (?adId=): uma única leitura autorizada, nunca mais uma varredura paginada
+// de 20 em 20 no cliente -- ver 20261223000012_advertising_campaign_lookup_and_pricing.sql.
+export const getAdvertisingCampaignById = (accountId, adId) =>
+  rpc('get_advertising_campaigns', { p_account: accountId, p_ad_id: adId }).then(
+    (rows) => rows?.[0] || null
+  )
 // Contagem exata da própria conta (nunca soma de uma página parcial) -- ver
 // 20261222000012_advertising_campaigns_status_filter.sql.
 export const getAdvertisingCampaignsSummary = (accountId) =>
