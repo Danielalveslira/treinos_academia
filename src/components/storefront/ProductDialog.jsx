@@ -10,6 +10,7 @@ import { saveWithImage } from '../../utils/storefrontImageSave'
 import { storefrontError } from '../../utils/storefront'
 import { centavosToDigits } from '../../utils/currency'
 import { formatCentavosBRL } from '../../utils/format'
+import { useScrollFocusedFieldIntoView } from '../../hooks/useScrollFocusedFieldIntoView'
 import StorefrontImage from '../StorefrontImage'
 
 const EMPTY = {
@@ -29,6 +30,7 @@ export default function ProductDialog({ storefront, product, onSaved, onCancel }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const lock = useRef(false)
+  useScrollFocusedFieldIntoView()
 
   const priceDisplay = priceDigits ? formatCentavosBRL(Number(priceDigits)) : ''
 

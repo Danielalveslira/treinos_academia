@@ -15,6 +15,8 @@ import {
   BRAZIL_STATES,
 } from '../constants/professionalListingTaxonomy'
 import StorefrontImage from './StorefrontImage'
+import { ContactFieldsEditor } from './ContactFieldsEditor'
+
 export default function ProfessionalListingForm({
   form,
   onChange,
@@ -147,26 +149,11 @@ export default function ProfessionalListingForm({
           </FormControl>
         </>
       )}
-      {['whatsapp', 'instagram', 'website'].map((key) => (
-        <FormControl disabled={busy} key={key}>
-          <FormControl.Label>
-            {key === 'website'
-              ? 'Site público'
-              : key === 'whatsapp'
-                ? 'WhatsApp público'
-                : 'Instagram público'}
-          </FormControl.Label>
-          <TextInput
-            block
-            type="url"
-            value={form.contacts?.[key] || ''}
-            onChange={(e) => field('contacts', { ...form.contacts, [key]: e.target.value })}
-          />
-          <FormControl.Caption>
-            Link HTTPS. Este contato será público após aprovação.
-          </FormControl.Caption>
-        </FormControl>
-      ))}
+      <ContactFieldsEditor
+        value={form.contacts}
+        onChange={(next) => field('contacts', next)}
+        disabled={busy}
+      />
       <FormControl disabled={busy}>
         <FormControl.Label>Imagem principal</FormControl.Label>
         <input

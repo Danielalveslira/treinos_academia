@@ -1,30 +1,18 @@
-import { Box, Button, Heading, Text } from '@primer/react'
+import { Box, Button, Text } from '@primer/react'
 import { ProductGrid } from './ProductGrid'
+import { StorefrontHeader } from './StorefrontHeader'
 
 export function ProductGroups({ groups, onZoom, onViewAllBrand }) {
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
       {groups.map((group, index) => (
         <Box as="section" key={group.key} aria-label={`Produtos de ${group.brand}`}>
-          <Box
-            sx={{
-              display: 'flex',
-              alignItems: 'baseline',
-              justifyContent: 'space-between',
-              gap: 2,
-              flexWrap: 'wrap',
-              mb: 2,
-            }}
-          >
-            <Heading as="h2" sx={{ fontSize: 2 }}>
-              {group.brand}
-            </Heading>
-            <Text sx={{ fontSize: 0, color: 'fg.muted' }}>
+          <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }}>
+            <StorefrontHeader group={group} />
+            <Text sx={{ fontSize: 0, color: 'fg.muted', whiteSpace: 'nowrap' }}>
               {group.count} produto{group.count === 1 ? '' : 's'}
             </Text>
           </Box>
-          <Text as="p">{group.description}</Text>
-          <Text as="p">{group.contact}</Text>
           <Button as="a" href={`/vitrine/${group.key}`} sx={{ mb: 3 }}>
             Ver vitrine
           </Button>

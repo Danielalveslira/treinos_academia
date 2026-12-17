@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
-import { Box, Button, Heading, Spinner, Text, ThemeProvider } from '@primer/react'
+import { Box, Button, Spinner, Text, ThemeProvider } from '@primer/react'
 import {
   CATALOG_GROUP_SIZE,
   CATALOG_PAGE_SIZE,
@@ -9,6 +9,7 @@ import {
 import { ProductFilters } from './ProductFilters'
 import { ProductGrid } from './ProductGrid'
 import { ProductGroups } from './ProductGroups'
+import { StorefrontHeader } from './StorefrontHeader'
 
 const ProductDialog = lazy(() => import('./ProductDialog.jsx'))
 
@@ -63,6 +64,7 @@ function ProductCatalog() {
   const [categories, setCategories] = useState([])
   const [groups, setGroups] = useState([])
   const [items, setItems] = useState([])
+  const [storefrontHeader, setStorefrontHeader] = useState(null)
   const [totalProducts, setTotalProducts] = useState(0)
   const [totalBrands, setTotalBrands] = useState(0)
   const [offset, setOffset] = useState(0)
@@ -92,6 +94,7 @@ function ProductCatalog() {
         expiryDeadline.current = Infinity
         setGroups([])
         setItems([])
+        setStorefrontHeader(null)
         setZoomProduct(null)
       }
       const started = performance.now()
@@ -127,6 +130,7 @@ function ProductCatalog() {
             if (!Number.isFinite(remaining) || remaining <= 0) {
               setGroups([])
               setItems([])
+              setStorefrontHeader(null)
               setZoomProduct(null)
               setTotalProducts(0)
               setTotalBrands(0)
@@ -138,6 +142,7 @@ function ProductCatalog() {
               () => {
                 setGroups([])
                 setItems([])
+                setStorefrontHeader(null)
                 setZoomProduct(null)
                 setTotalProducts(0)
                 setTotalBrands(0)
@@ -150,7 +155,13 @@ function ProductCatalog() {
           const list = grouped ? page.groups : page.items
           const count = Array.isArray(list) ? list.length : 0
           if (grouped) setGroups((prev) => (append ? [...prev, ...(list || [])] : list || []))
-          else setItems((prev) => (append ? [...prev, ...(list || [])] : list || []))
+          else {
+            setItems((prev) => (append ? [...prev, ...(list || [])] : list || []))
+            // 'detail' mode (see fetchProductCatalog) returns the filtered brand's own
+            // header in `groups` alongside `items` -- only on a fresh load, so paginating
+            // doesn't re-render it from a (possibly empty, once past the first page) list.
+            if (!append) setStorefrontHeader(brand ? page.groups?.[0] || null : null)
+          }
           setTotalProducts(Number(page.totalProducts) || 0)
           setTotalBrands(Number(page.totalBrands) || 0)
           offsetRef.current = nextOffset + count
@@ -161,6 +172,7 @@ function ProductCatalog() {
           if (error.name === 'AbortError' || requestId !== requestIdRef.current) return
           setGroups([])
           setItems([])
+          setStorefrontHeader(null)
           setZoomProduct(null)
           setTotalProducts(0)
           setTotalBrands(0)
@@ -217,6 +229,7 @@ function ProductCatalog() {
       if (document.hidden) {
         setGroups([])
         setItems([])
+        setStorefrontHeader(null)
         setZoomProduct(null)
       } else load(false)
     }
@@ -248,6 +261,7 @@ function ProductCatalog() {
     } catch {
       setGroups([])
       setItems([])
+      setStorefrontHeader(null)
       setStatus('error')
     }
   }
@@ -301,11 +315,7 @@ function ProductCatalog() {
         </Text>
       )}
       {showGroups && <ProductGroups groups={groups} onZoom={openZoom} onViewAllBrand={setBrand} />}
-      {showItems && brand && (
-        <Heading as="h2" sx={{ fontSize: 2, mb: 3 }}>
-          {items[0]?.storefront_name}
-        </Heading>
-      )}
+      {showItems && brand && storefrontHeader && <StorefrontHeader group={storefrontHeader} />}
       {showItems && <ProductGrid items={items} onZoom={openZoom} allowPriority />}
       {canLoadMore && (
         <Box sx={{ textAlign: 'center', mt: 4 }}>

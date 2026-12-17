@@ -329,8 +329,12 @@ test('mobile CSS contract: safe-area top/bottom, 100dvh, header/footer outside t
   assert.match(rule('.modal-sheet-close'), /width:\s*44px/)
   assert.match(rule('.modal-sheet-close'), /height:\s*44px/)
   assert.match(rule('.share-progress-tab'), /min-height:\s*44px/)
-  // por cima de header/navegação (z-index 100) e fundo travado
-  assert.ok(Number(rule('.modal-sheet-backdrop').match(/z-index:\s*(\d+)/)?.[1]) > 100)
+  // por cima de header/navegação (z-index 100) e fundo travado -- a camada compartilhada de
+  // overlay (navigation.css/app.css) agora vem de --zindex-overlay, não mais de um número cru.
+  assert.ok(
+    Number(rule('.modal-sheet-backdrop').match(/z-index:\s*(?:var\([^,)]+,\s*)?(\d+)\)?/)?.[1]) >
+      100
+  )
   assert.match(css, /body\.modal-sheet-open\s*\{[^}]*overflow:\s*hidden/)
   // textarea sem zoom no iOS, preview limitado pela viewport dinâmica, abas roláveis
   assert.match(css, /\.share-progress textarea\s*\{\s*font-size:\s*16px/)

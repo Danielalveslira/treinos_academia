@@ -29,6 +29,17 @@ import { AuthCaptcha } from '../components/AuthCaptcha'
 import { authCaptchaRequired, takeCaptchaToken } from '../utils/authCaptcha'
 import { commercialDate } from '../utils/commercial'
 import { storefrontError, editorialLabels, publicationLabels } from '../utils/storefront'
+import { PublicContactsActions } from '../components/PublicContactsActions'
+
+// `row.contacts` (draft, an object map) and `row.publicContacts` (approved snapshot, an
+// array) use different shapes for the same five channels -- normalize both to the list
+// PublicContactsActions expects instead of ever showing either as raw JSON.
+function contactList(value) {
+  if (Array.isArray(value)) return value
+  return Object.entries(value || {})
+    .filter(([, url]) => url)
+    .map(([type, url]) => ({ type, url }))
+}
 export default function AdminProfessionalListings() {
   const [showLimits, setShowLimits] = useState(false)
   const [search, setSearch] = useState(''),
@@ -217,7 +228,10 @@ export default function AdminProfessionalListings() {
                     <Text as="p">{row.address}</Text>
                     <Text as="p">{row.openingHours}</Text>
                     <Text as="p">{(row.specialties || []).join(', ')}</Text>
-                    <Text as="p">{JSON.stringify(row.contacts || row.publicContacts)}</Text>
+                    <PublicContactsActions
+                      size="small"
+                      contacts={contactList(row.contacts || row.publicContacts)}
+                    />
                   </>
                 ) : (
                   <Text as="p">Nenhuma versão aprovada.</Text>

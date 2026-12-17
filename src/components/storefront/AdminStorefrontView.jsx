@@ -43,6 +43,13 @@ import { editorialLabels, publicationLabels, storefrontError } from '../../utils
 import { commercialDate } from '../../utils/commercial'
 import StorefrontImage from '../StorefrontImage'
 import { RowActionsMenu } from '../RowActionsMenu'
+import { StorefrontPreview } from './StorefrontPreview'
+import { PublicContactsActions } from '../PublicContactsActions'
+import { ContactFieldsEditor, CONTACT_FIELDS } from '../ContactFieldsEditor'
+import { CONTACT_NORMALIZERS } from '../../utils/publicContacts'
+import { useScrollFocusedFieldIntoView } from '../../hooks/useScrollFocusedFieldIntoView'
+
+const emptyContacts = Object.fromEntries(CONTACT_FIELDS.map(({ key }) => [key, '']))
 
 // Administrative moderation, limits and the raw technical view over product storefronts.
 // Kept intentionally close to its pre-refactor shape: the owner-facing experience was
@@ -62,6 +69,7 @@ const emptyProduct = {
   displayOrder: 0,
 }
 export default function AdminStorefrontView() {
+  useScrollFocusedFieldIntoView()
   const [preview, setPreview] = useState(false)
   const [data, setData] = useState(null),
     [selected, setSelected] = useState(null),
@@ -73,6 +81,7 @@ export default function AdminStorefrontView() {
     [file, setFile] = useState(null),
     [orders, setOrders] = useState(null),
     [moreProducts, setMoreProducts] = useState([]),
+    [loadingMore, setLoadingMore] = useState(false),
     [reason, setReason] = useState(''),
     [password, setPassword] = useState(''),
     [confirm, setConfirm] = useState(false)
@@ -101,7 +110,11 @@ export default function AdminStorefrontView() {
   }, [])
   function open(kind, values = {}) {
     setDialog({ kind, requestId: crypto.randomUUID() })
-    setForm({ ...values })
+    setForm(
+      kind === 'storefront'
+        ? { ...values, contacts: { ...emptyContacts, ...values.contacts } }
+        : { ...values }
+    )
     setFile(null)
     setError('')
     setReason('')
@@ -137,13 +150,25 @@ export default function AdminStorefrontView() {
         await setStorefrontEditorial(item, form.targetState, reason)
       } else {
         const product = dialog.kind !== 'storefront'
+        const contacts = product
+          ? undefined
+          : Object.fromEntries(
+              Object.entries(form.contacts || {}).map(([key, raw]) => [
+                key,
+                CONTACT_NORMALIZERS[key](raw || '') || '',
+              ])
+            )
         await saveWithImage({
           file,
           upload: (image) => uploadStorefrontImage(item.id, image),
           save: (uploaded) =>
             product
               ? saveStorefrontProduct(item, { ...form, mediaId: uploaded || form.mediaId })
-              : saveStorefront(item, { ...form, logoMediaId: uploaded || form.logoMediaId }),
+              : saveStorefront(item, {
+                  ...form,
+                  contacts,
+                  logoMediaId: uploaded || form.logoMediaId,
+                }),
           isLinked: (id) => isStorefrontImageLinked(item.id, id, { admin: true, product }),
           discard: discardStorefrontImage,
           previousMediaId: product ? form.mediaId : form.logoMediaId,
@@ -160,6 +185,17 @@ export default function AdminStorefrontView() {
     }
   }
   const products = [...(item?.products || []), ...moreProducts]
+  async function loadMoreProducts() {
+    setLoadingMore(true)
+    try {
+      const next = await listStorefrontProducts(item.id, products.length)
+      setMoreProducts((prev) => [...prev, ...next])
+    } catch (e) {
+      setError(storefrontError(e))
+    } finally {
+      setLoadingMore(false)
+    }
+  }
   return (
     <Box sx={{ minWidth: 0 }}>
       <Heading as="h2" sx={{ fontSize: 3 }}>
@@ -240,7 +276,14 @@ export default function AdminStorefrontView() {
                 {item.publishedRevision || 'ainda não aprovada'}.
               </Text>
               <Text as="p">{item.description}</Text>
-              <Text as="p">{item.contact}</Text>
+              <Box sx={{ my: 2 }}>
+                <PublicContactsActions
+                  size="small"
+                  contacts={Object.entries(item.contacts || {})
+                    .filter(([, url]) => url)
+                    .map(([type, url]) => ({ type, url }))}
+                />
+              </Box>
               {item.expiresAt && (
                 <Text as="p">
                   Vencimento: {commercialDate(item.expiresAt)} ·{' '}
@@ -360,17 +403,8 @@ export default function AdminStorefrontView() {
                 ))}
               </Box>
               {products.length < item.productCount && (
-                <Button
-                  onClick={async () => {
-                    try {
-                      const next = await listStorefrontProducts(item.id, products.length)
-                      setMoreProducts((prev) => [...prev, ...next])
-                    } catch (e) {
-                      setError(storefrontError(e))
-                    }
-                  }}
-                >
-                  Mais produtos
+                <Button disabled={loadingMore} onClick={loadMoreProducts}>
+                  {loadingMore ? 'Carregando…' : 'Mais produtos'}
                 </Button>
               )}
               {orders && (
@@ -401,26 +435,17 @@ export default function AdminStorefrontView() {
       )}
       {preview && item && (
         <Dialog title="Prévia privada da vitrine" onClose={() => setPreview(false)} width="large">
-          <Box sx={{ p: 3, overflowWrap: 'anywhere' }}>
-            <Heading as="h3" sx={{ fontSize: 2 }}>
-              {item.name}
-            </Heading>
-            <Text as="p">{item.description}</Text>
-            <Text as="p">{item.contact}</Text>
-            <Text as="p">Esta prévia não publica nem contrata a vitrine.</Text>
-            {products.map((product) => (
-              <Box key={product.id} sx={{ mb: 3 }}>
-                <StorefrontImage id={product.mediaId} size={160} />
-                <Text as="h4">{product.name || 'Produto em rascunho'}</Text>
-                <Text as="p">{product.description}</Text>
-                {product.priceCentavos && (
-                  <Text as="p">
-                    R$ {(BigInt(product.priceCentavos) / 100n).toString()},
-                    {(BigInt(product.priceCentavos) % 100n).toString().padStart(2, '0')}
-                  </Text>
-                )}
-              </Box>
-            ))}
+          <Box sx={{ p: 3 }}>
+            <StorefrontPreview
+              name={item.name}
+              description={item.description}
+              logoMediaId={item.logoMediaId}
+              contacts={item.contacts}
+              products={products}
+              totalCount={item.productCount}
+              onLoadMore={loadMoreProducts}
+              loadingMore={loadingMore}
+            />
           </Box>
         </Dialog>
       )}
@@ -467,9 +492,20 @@ export default function AdminStorefrontView() {
                 ].map(([key, label]) => (
                   <FormControl key={key} sx={{ mb: 2 }}>
                     <FormControl.Label>{label}</FormControl.Label>
+                    {/* type="number" (não "text") é o que faz o Chrome NÃO tratar este campo como
+                        possível usuário/e-mail ao preencher automaticamente -- este form também tem
+                        um campo de senha (reautenticação, mais abaixo), e o heurístico de
+                        autopreenchimento de credenciais do navegador mira o campo de texto mais
+                        próximo ANTES de um password dentro do mesmo <form>, mesmo sendo claramente
+                        uma quantidade. autoComplete="off" sozinho não é suficiente nesse caso. */}
                     <TextInput
                       block
+                      type="number"
                       inputMode="numeric"
+                      min={0}
+                      step={1}
+                      name={key}
+                      autoComplete="off"
                       value={form[key] ?? ''}
                       onChange={(e) => {
                         setForm({ ...form, [key]: e.target.value })
@@ -494,7 +530,6 @@ export default function AdminStorefrontView() {
                   : [
                       ['name', 'Nome comercial', 120],
                       ['description', 'Descrição da vitrine', 1000],
-                      ['contact', 'Contato público', 300],
                     ]
                 ).map(([key, label, max]) => (
                   <FormControl key={key} sx={{ mb: 2 }}>
@@ -506,9 +541,24 @@ export default function AdminStorefrontView() {
                         value={form[key] ?? ''}
                         onChange={(e) => setForm({ ...form, [key]: e.target.value })}
                       />
+                    ) : ['priceCentavos', 'displayOrder'].includes(key) ? (
+                      <TextInput
+                        block
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        step={1}
+                        name={key}
+                        autoComplete="off"
+                        maxLength={max}
+                        value={form[key] ?? ''}
+                        onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+                      />
                     ) : (
                       <TextInput
                         block
+                        name={key}
+                        autoComplete="off"
                         maxLength={max}
                         value={form[key] ?? ''}
                         onChange={(e) => setForm({ ...form, [key]: e.target.value })}
@@ -516,6 +566,14 @@ export default function AdminStorefrontView() {
                     )}
                   </FormControl>
                 ))}
+                {dialog.kind === 'storefront' && (
+                  <Box sx={{ mb: 2 }}>
+                    <ContactFieldsEditor
+                      value={form.contacts}
+                      onChange={(next) => setForm({ ...form, contacts: next })}
+                    />
+                  </Box>
+                )}
                 <FormControl sx={{ my: 2 }}>
                   <FormControl.Label>
                     {dialog.kind === 'product'

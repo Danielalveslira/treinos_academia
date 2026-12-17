@@ -66,6 +66,7 @@ before(async () => {
             contents: `
               export const Button = ({ as: Tag = 'button', children, leadingVisual: Icon, block, ...props }) =>
                 <Tag data-block={block || undefined} {...props}>{Icon ? <Icon /> : null}{children}</Tag>
+              export const Box = ({ as: Tag = 'div', sx, ...props }) => <Tag {...props} />
               export const Flash = ({ children }) => <div>{children}</div>
               export const Spinner = () => <span />
             `,

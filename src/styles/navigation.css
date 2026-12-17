@@ -1,4 +1,19 @@
 /* App shell and navigation: one source for desktop, mobile and account overlays. */
+
+/* Causa raiz do bug "modal/menu nasce atrás do cabeçalho": todo Dialog/Overlay/Tooltip/
+   SelectPanel do Primer é portaleado (ver @primer/react Portal.js) para o nó único
+   #__primerPortalRoot__, que o próprio Primer deixa sem z-index (fica em "auto", nível 0 do
+   stacking context da página) -- enquanto .app-header e .mobile-nav, abaixo, são
+   sticky/fixed com z-index explícito. Resultado: título e X de fechar somem atrás do
+   cabeçalho em QUALQUER Dialog do app, não só em telas específicas. Conserta-se aqui, uma
+   vez só, subindo o portal inteiro para a mesma camada que o cabeçalho/nav ficam abaixo de
+   (--zindex-overlay, a mesma do nosso próprio .modal-sheet-backdrop em app.css) -- não
+   abaixe z-index de header/nav por tela para compensar isso de novo. Diálogos/menus
+   aninhados continuam respeitando a ordem interna do Primer dentro dessa camada. */
+#__primerPortalRoot__ {
+  z-index: var(--zindex-overlay, 1300);
+}
+
 .app-shell {
   --bottom-navigation-space: 0px;
   min-height: 100dvh;
@@ -8,10 +23,12 @@
   color: var(--fgColor-default);
 }
 
+/* z-index explícito nesta camada (--zindex-app-header) é o que o #__primerPortalRoot__ lá em
+   cima precisa ficar acima de -- veja o comentário ali para a causa raiz do bug de modal encoberto. */
 .app-header {
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: var(--zindex-app-header, 20);
   padding-top: env(safe-area-inset-top);
   background: var(--bgColor-default);
   border-bottom: 1px solid var(--borderColor-muted);
@@ -250,12 +267,6 @@ body:has(.account-menu-overlay) .pwa-install {
   .app-shell {
     --bottom-navigation-space: calc(76px + env(safe-area-inset-bottom));
   }
-  /* O portal do Primer usa z-index 1. Enquanto aberto, o cabeçalho e a navegação
-     inferior ficam abaixo dele, sem tentar elevar um filho de outra stacking context. */
-  body:has(.account-menu-overlay) .mobile-nav,
-  body:has(.account-menu-overlay) .app-header {
-    z-index: 0;
-  }
   .account-menu-overlay {
     max-width: min(320px, calc(100vw - 24px));
   }
@@ -325,7 +336,7 @@ body:has(.account-menu-overlay) .pwa-install {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     position: fixed;
-    z-index: 20;
+    z-index: var(--zindex-app-header, 20);
     inset: auto 10px max(6px, env(safe-area-inset-bottom));
     max-width: 540px;
     margin-inline: auto;

@@ -1,8 +1,3 @@
-/* Keep the complete Primer portal stack above the app's fixed header, PWA and bottom nav.
-   Nested confirmations and ActionMenu portals retain Primer's own stacking order. */
-#__primerPortalRoot__:has(.admin-account-dialog) {
-  z-index: 1300;
-}
 .admin-account-dialog h1 {
   overflow-wrap: anywhere;
 }

@@ -101,9 +101,18 @@ export default function ProfessionalListingLimitsAdmin() {
       </Text>
       <FormControl disabled={busy || unlimited}>
         <FormControl.Label>Máximo por proprietário</FormControl.Label>
+        {/* type="number" (não só inputMode="numeric") evita que o Chrome trate este campo
+            como candidato a usuário/e-mail de autopreenchimento: este form tem um campo de
+            senha mais abaixo (reautenticação), e o heurístico do navegador mira o campo de
+            texto mais próximo antes de um password no mesmo <form>. */}
         <TextInput
           block
+          type="number"
           inputMode="numeric"
+          min={0}
+          step={1}
+          name="maxPerOwner"
+          autoComplete="off"
           value={max}
           onChange={(e) => {
             setMax(e.target.value)

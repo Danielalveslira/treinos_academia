@@ -1,12 +1,6 @@
 import { Link } from 'react-router-dom'
 import { Button, Flash } from '@primer/react'
-import {
-  LinkExternalIcon,
-  LocationIcon,
-  PeopleIcon,
-  ShareAndroidIcon,
-  ReportIcon,
-} from '@primer/octicons-react'
+import { LocationIcon, PeopleIcon, ShareAndroidIcon, ReportIcon } from '@primer/octicons-react'
 import StorefrontImage from './StorefrontImage'
 import {
   CATEGORY_OPTIONS,
@@ -16,8 +10,7 @@ import {
   optionLabel,
 } from '../constants/professionalListingTaxonomy'
 import { safeExternalContact } from '../utils/professionalListing'
-
-const CONTACT_LABELS = { whatsapp: 'WhatsApp', instagram: 'Instagram', website: 'Site' }
+import { PublicContactsActions } from './PublicContactsActions'
 
 export function ProfessionalListingView({ listing, listingId, user, notice, onShare }) {
   const contacts = listing.publicContacts?.map(safeExternalContact).filter(Boolean) || []
@@ -82,19 +75,7 @@ export function ProfessionalListingView({ listing, listingId, user, notice, onSh
           </div>
           {contacts.length > 0 && (
             <div className="professional-contact-actions">
-              {contacts.map((contact) => (
-                <Button
-                  key={contact.type}
-                  as="a"
-                  href={contact.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  leadingVisual={LinkExternalIcon}
-                  block
-                >
-                  {CONTACT_LABELS[contact.type]}
-                </Button>
-              ))}
+              <PublicContactsActions contacts={contacts} />
             </div>
           )}
           {contacts.length === 0 && <p>Nenhum contato público informado.</p>}
