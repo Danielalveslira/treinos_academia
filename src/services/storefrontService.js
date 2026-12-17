@@ -86,8 +86,10 @@ export const setStorefrontLimits = (limits, revision, reason, confirm) =>
   })
 export const storefrontMediaUrl = (id) =>
   `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/storefront-media?id=${encodeURIComponent(id)}`
-export async function uploadStorefrontImage(id, file) {
-  const image = await compressImage(file, { maxDimension: 1000 })
+export async function uploadStorefrontImage(id, file, { preprocessed = false } = {}) {
+  // O editor já exporta um WebP 640×360 sem metadados. O Edge valida novamente bytes,
+  // dimensões, chunks proibidos e ownership antes de confirmar o arquivo.
+  const image = preprocessed && file.type === 'image/webp' ? file : await compressImage(file, { maxDimension: 1000 })
   if (image.size > 1048576) throw new Error('IMAGE_TOO_LARGE')
   const body = new FormData()
   body.set('storefrontId', id)

@@ -1,0 +1,16 @@
+begin;
+select no_plan();
+select ok(private.safe_ad_destination('https://example.invalid/loja?item=1'), 'HTTPS público com caminho e consulta');
+select ok(private.safe_ad_destination('https://sub.example.com:443/p%20q'), 'subdomínio, porta válida e escape válido');
+select ok(not private.safe_ad_destination('javascript:alert(1)'), 'esquema executável');
+select ok(not private.safe_ad_destination('http://example.com'), 'HTTP');
+select ok(not private.safe_ad_destination('https://user:pass@example.com'), 'credenciais');
+select ok(not private.safe_ad_destination('https://example.com/' || chr(10) || 'x'), 'caractere de controle');
+select ok(not private.safe_ad_destination('https://example.com/%0d%0a'), 'controle codificado');
+select ok(not private.safe_ad_destination('https://example.com/%GG'), 'escape inválido');
+select ok(not private.safe_ad_destination('https://example..com'), 'domínio malformado');
+select ok(not private.safe_ad_destination('https://127.0.0.1/private'), 'IP como destino');
+select ok(not private.safe_ad_destination('https://example.com:99999'), 'porta fora da faixa');
+select ok(not private.safe_ad_destination('https://example.com/a#b'), 'fragmento não necessário');
+select * from finish();
+rollback;

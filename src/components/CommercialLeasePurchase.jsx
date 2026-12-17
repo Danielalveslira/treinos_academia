@@ -38,6 +38,8 @@ export default function CommercialLeasePurchase({
     try {
       if (pay) {
         if (!confirmed || commercialTermsState(quote.terms) !== 'ready') return
+        if (quote.quoteExpiresAt && new Date(quote.quoteExpiresAt).getTime() <= Date.now())
+          throw new Error('QUOTE_EXPIRED')
         const purchase = await confirmCommercialOrderWithTerms(quote.id, quote.terms)
         if (purchase.status !== 'fulfilled') throw new Error('ENTITLEMENT_BLOCKED')
         intent.current = null
@@ -176,9 +178,7 @@ export default function CommercialLeasePurchase({
             )}
             {compact ? '' : '. O período definitivo será calculado pelo banco na confirmação.'}
           </Text>
-          {!compact && (
-            <Text as="p">Cotação válida até {commercialDate(quote.quoteExpiresAt)}.</Text>
-          )}
+          <Text as="p">Cotação válida até {commercialDate(quote.quoteExpiresAt)}.</Text>
           <Text as="p">
             Saldo disponível: {wallet?.cashBalance ?? wallet?.cash_balance ?? 0} EvoCash
           </Text>

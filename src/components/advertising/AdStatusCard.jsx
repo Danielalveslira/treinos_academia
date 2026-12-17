@@ -94,7 +94,7 @@ export default function AdStatusCard({ campaign, onEdit, onManage }) {
           </Label>
           {status.remainingDays != null && (
             <Text as="p" sx={{ fontSize: 0, mt: 1 }}>
-              {status.remainingDays} dia(s) restante(s)
+              {status.remainingDays} {status.remainingDays === 1 ? 'dia restante' : 'dias restantes'}
             </Text>
           )}
         </Box>

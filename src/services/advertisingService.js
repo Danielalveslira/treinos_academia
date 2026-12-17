@@ -126,6 +126,8 @@ export const archiveAdvertisingCampaign = (id) =>
     p_reason: 'Arquivamento solicitado pelo anunciante',
   })
 export const getAdvertisingRevisions = (id) => rpc('get_advertising_revisions', { p_id: id })
+export const getAdvertiserAdvertisingOperations = (id, before = null) =>
+  rpc('get_advertising_operations_for_advertiser', { p_id: id, p_before: before })
 
 export const getAdvertisingOperations = (before = null) =>
   rpc('admin_advertising_operations', { p_before: before })

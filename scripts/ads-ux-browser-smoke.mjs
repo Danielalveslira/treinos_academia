@@ -103,6 +103,7 @@ async function confirmAdvertisingPauseLimit(campaign, reason) { track('confirm_a
 async function resumeMyAdvertisingCampaign(campaign, requestId) { const id = campaign.ad_id; track('resume_my_advertising_campaign', { id, requestId }); const d = store.get(id); if (d) { d.advertiser_paused = false; d.delivery_state = 'active' } }
 async function archiveAdvertisingCampaign(id) { track('archive_advertising_campaign', { id }); const d = store.get(id); if (d) { d.moderation_state = 'archived'; d.state = 'archived' } }
 async function getAdvertisingRevisions() { return [] }
+async function getAdvertiserAdvertisingOperations() { return [] }
 async function getAdvertisingOrders() { return [] }
 async function getCommunityAdvertisingPermissions(id) { return { revision: 1, post_boosts_enabled: true, community_boosts_enabled: true } }
 async function configureCommunityAdvertising() { return { revision: 2, post_boosts_enabled: true, community_boosts_enabled: true } }
@@ -119,6 +120,7 @@ const useAuth = () => ({ user: { uid: 'advertiser-1' } })
 async function listActiveCommunities() { return COMMUNITIES }
 async function uploadStorefrontImage(id, file) { track('upload_storefront_image', { id, name: file?.name }); return 'media-' + ++seq }
 async function loadStorefrontImage() { return new Blob(['fake'], { type: 'image/png' }) }
+async function discardStorefrontImage(id) { track('discard_storefront_image', { id }) }
 `
 
 await build({
@@ -173,7 +175,7 @@ await build({
         b.onLoad({ filter: /.*/, namespace: 'fixture-ads' }, () => ({
           contents:
             shared +
-            '\nexport { createAdvertisingAccount, getAdvertisingCampaigns, getAdvertisingCampaignsSummary, getAdvertisingSalesStatus, createAdvertisingCampaign, editAdvertisingCampaign, interruptAdvertisingCampaign, confirmAdvertisingPauseLimit, resumeMyAdvertisingCampaign, archiveAdvertisingCampaign, getAdvertisingRevisions, getAdvertisingOrders, getCommunityAdvertisingPermissions, configureCommunityAdvertising }',
+            '\nexport { createAdvertisingAccount, getAdvertisingCampaigns, getAdvertisingCampaignsSummary, getAdvertisingSalesStatus, createAdvertisingCampaign, editAdvertisingCampaign, interruptAdvertisingCampaign, confirmAdvertisingPauseLimit, resumeMyAdvertisingCampaign, archiveAdvertisingCampaign, getAdvertisingRevisions, getAdvertiserAdvertisingOperations, getAdvertisingOrders, getCommunityAdvertisingPermissions, configureCommunityAdvertising }',
           loader: 'js',
         }))
         b.onLoad({ filter: /.*/, namespace: 'fixture-communities' }, () => ({
@@ -181,7 +183,7 @@ await build({
           loader: 'js',
         }))
         b.onLoad({ filter: /.*/, namespace: 'fixture-storefront' }, () => ({
-          contents: shared + '\nexport { uploadStorefrontImage, loadStorefrontImage }',
+          contents: shared + '\nexport { uploadStorefrontImage, loadStorefrontImage, discardStorefrontImage }',
           loader: 'js',
         }))
         b.onLoad({ filter: /.*/, namespace: 'fixture-backend' }, () => ({
@@ -208,7 +210,15 @@ const server = createServer(async (req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const origin = `http://127.0.0.1:${server.address().port}`
 const uploadPath = join(dir, 'fake-ad-image.png')
-await writeFile(uploadPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+// AdImageEditor decodifica o arquivo de verdade no navegador (useDecodedImageSource), então
+// precisa de um PNG 1x1 válido de verdade, não só um cabeçalho.
+await writeFile(
+  uploadPath,
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64'
+  )
+)
 
 let browser
 try {
@@ -378,6 +388,8 @@ try {
     assert.equal(await feedPreview.locator('.sponsored-ad-banner').count(), 0)
     await feedPreview.getByText('Descrição exibida no feed').waitFor()
     await page.locator('input[type=file]').setInputFiles(uploadPath)
+    await page.getByRole('button', { name: 'Confirmar imagem', exact: true }).click()
+    await page.getByText('Prévia da imagem no feed', { exact: true }).waitFor({ state: 'detached' })
     assert.equal(await page.evaluate(() => window.__adsCalls.some((c) => c.name === 'upload_storefront_image')), false)
     await page.getByRole('button', { name: 'Avançar', exact: true }).click()
     await page.getByLabel('Quantidade de dias').fill('5')

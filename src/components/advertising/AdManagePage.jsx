@@ -4,7 +4,6 @@ import { Box, Button, Dialog, Flash, Label, Spinner, Text } from '@primer/react'
 import { ArrowLeftIcon } from '@primer/octicons-react'
 import {
   getAdvertisingOrders,
-  getAdvertisingRevisions,
   confirmAdvertisingPauseLimit,
   interruptAdvertisingCampaign,
   resumeMyAdvertisingCampaign,
@@ -16,6 +15,7 @@ import { commercialDate, commercialError } from '../../utils/commercial'
 
 const CommercialOrderHistory = lazy(() => import('../CommercialOrderHistory'))
 const CommercialLeasePurchase = lazy(() => import('../CommercialLeasePurchase'))
+const AdChangesTimeline = lazy(() => import('./AdChangesTimeline'))
 
 const BADGE_VARIANT = {
   draft: 'secondary',
@@ -48,8 +48,7 @@ export default function AdManagePage({ campaign, onBack, onEdit, onChange, onVie
   const status = deriveAdStatus(campaign)
   const hasFeed = campaign.placements?.some((item) => item.code === 'community_feed')
   const [tab, setTab] = useState('overview')
-  const [revisions, setRevisions] = useState(null)
-  const [revisionsError, setRevisionsError] = useState('')
+  const [changesVisited, setChangesVisited] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [confirmPause, setConfirmPause] = useState(false)
@@ -202,11 +201,7 @@ export default function AdManagePage({ campaign, onBack, onEdit, onChange, onVie
                 return
               }
               setTab(item.key)
-              if (item.key === 'changes' && revisions === null) {
-                getAdvertisingRevisions(campaign.ad_id)
-                  .then(setRevisions)
-                  .catch((e) => setRevisionsError(commercialError(e)))
-              }
+              if (item.key === 'changes') setChangesVisited(true)
             }}
           >
             {item.label}
@@ -239,7 +234,7 @@ export default function AdManagePage({ campaign, onBack, onEdit, onChange, onVie
           )}
           {status.remainingDays != null && (
             <Text as="p" sx={{ fontSize: 0, mb: 1 }}>
-              {status.remainingDays} dia(s) restante(s)
+              {status.remainingDays} {status.remainingDays === 1 ? 'dia restante' : 'dias restantes'}
             </Text>
           )}
           {campaign.expires_at && (
@@ -322,28 +317,11 @@ export default function AdManagePage({ campaign, onBack, onEdit, onChange, onVie
         </Box>
       )}
 
-      {tab === 'changes' && (
-        <Box>
-          {revisionsError && <Flash variant="danger">{revisionsError}</Flash>}
-          {revisions === null && !revisionsError && <Spinner aria-label="Carregando alterações" />}
-          {revisions?.length === 0 && (
-            <Text as="p" sx={{ color: 'fg.muted' }}>
-              Nenhuma alteração registrada ainda.
-            </Text>
-          )}
-          {revisions?.map((v) => (
-            <Box
-              key={v.version}
-              sx={{ p: 2, bg: 'canvas.subtle', borderRadius: 2, mb: 2, overflowWrap: 'anywhere' }}
-            >
-              <Text as="p" sx={{ fontWeight: 'bold', fontSize: 0 }}>
-                Revisão {v.version}: {v.title}
-              </Text>
-              <Text as="p" sx={{ fontSize: 0 }}>
-                {v.description}
-              </Text>
-            </Box>
-          ))}
+      {changesVisited && (
+        <Box sx={{ display: tab === 'changes' ? 'block' : 'none' }}>
+          <Suspense fallback={<Spinner aria-label="Carregando alterações" />}>
+            <AdChangesTimeline adId={campaign.ad_id} />
+          </Suspense>
         </Box>
       )}
 

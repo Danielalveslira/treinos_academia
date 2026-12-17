@@ -17,6 +17,7 @@ const STUBS = {
   advertisingService: `
     export const getAdvertisingOrders = (id, before = null) => globalThis.__ampOrders(id, before)
     export const getAdvertisingRevisions = (id) => globalThis.__ampRevisions(id)
+    export const getAdvertiserAdvertisingOperations = (id, before) => globalThis.__ampOperations?.(id, before) || Promise.resolve([])
     export const confirmAdvertisingPauseLimit = () => globalThis.__ampConfirmLimit()
     export const interruptAdvertisingCampaign = (campaign, reason, requestId) => globalThis.__ampInterrupt(campaign, reason, requestId)
     export const resumeMyAdvertisingCampaign = (campaign, requestId) => globalThis.__ampResume(campaign, requestId)
@@ -154,13 +155,13 @@ test('a aba Alterações busca as revisões uma única vez, mesmo reabrindo a ab
   let revisionCalls = 0
   globalThis.__ampRevisions = () => {
     revisionCalls++
-    return Promise.resolve([{ version: 2, title: 'Campanha WHey', description: 'Texto revisado' }])
+    return Promise.resolve([{ version: 2, title: 'Campanha WHey', description: 'Texto revisado', submitted_at: '2026-01-01T00:00:00Z' }])
   }
   const page = mount({ campaign: liveCampaign(), onBack: () => {}, onEdit: () => {}, onChange: () => {}, onViewResults: () => {} })
   await tick()
   page.clickButton('Alterações')
   await tick()
-  assert.match(page.text(), /Revisão 2: Campanha WHey/)
+  assert.match(page.text(), /Conteúdo registrado para análise/)
   assert.equal(revisionCalls, 1)
   page.clickButton('Visão geral')
   page.clickButton('Alterações')
