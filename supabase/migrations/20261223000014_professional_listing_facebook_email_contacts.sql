@@ -38,7 +38,13 @@ begin
  url:=nullif(btrim(contacts->>'instagram'),'');if url is not null and url !~ '^https://(www\.)?instagram\.com/[A-Za-z0-9._-]+/?$' then raise exception 'INVALID_CONTACTS';end if;
  url:=nullif(btrim(contacts->>'facebook'),'');if url is not null and(length(url)>300 or url !~* '^https://(www\.)?facebook\.com(/[^@[:space:]]*)?$') then raise exception 'INVALID_CONTACTS';end if;
  url:=nullif(btrim(contacts->>'website'),'');if url is not null and(length(url)>300 or url !~* '^https://[a-z0-9.-]+\.[a-z]{2,}(:[0-9]+)?([/?#][^[:space:]]*)?$') then raise exception 'INVALID_CONTACTS';end if;
- url:=nullif(btrim(lower(contacts->>'email')),'');if url is not null and(length(url)>160 or url !~* '^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$') then raise exception 'INVALID_CONTACTS';end if;
+ -- Validated against the lowercased form, and that same form is what gets stored -- a
+ -- client-built mailto: link, or any later comparison, never has to re-normalize case.
+ url:=nullif(btrim(lower(contacts->>'email')),'');
+ if url is not null then
+ if length(url)>160 or url !~* '^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$' then raise exception 'INVALID_CONTACTS';end if;
+ contacts:=jsonb_set(contacts,'{email}',to_jsonb(url));
+ end if;
  community:=nullif(p_draft->>'linkedCommunityId','')::uuid;
  if community is not null then select c.name into community_name from public.communities c where c.id=community and c.owner_id=l.owner_id and c.is_active;
  if not found then raise exception 'INVALID_LINKED_COMMUNITY';end if;end if;

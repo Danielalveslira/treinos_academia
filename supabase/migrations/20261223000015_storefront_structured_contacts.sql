@@ -42,23 +42,38 @@ language plpgsql security definer set search_path='' set lock_timeout='5s' as $$
 -- v_contacts (not "contacts"): a PL/pgSQL variable sharing a column's name is still
 -- assignable, but every bare reference to it inside the UPDATE below (including the target
 -- column's own name on the left of "=") resolves ambiguously between the two.
-declare r private.commercial_resources; v_contacts jsonb; url text;
+declare r private.commercial_resources; v_contacts jsonb; existing_contacts jsonb; url text;
 begin
  r:=private.lock_storefront(p_id);
  if (select draft_revision from public.product_storefronts where id=p_id) is distinct from p_revision then raise exception 'EDITORIAL_REVISION_CONFLICT';end if;
  if p_name is null or p_description is null or p_contact is null then raise exception 'INVALID_STOREFRONT';end if;
  if p_logo_media_id is not null and not exists(select 1 from public.storefront_media where id=p_logo_media_id and storefront_id=p_id and state='ready') then raise exception 'INVALID_STOREFRONT_MEDIA';end if;
- v_contacts:=coalesce(p_contacts,'{}'::jsonb);
+ -- p_contacts omitted (null) means a caller that predates structured contacts and never
+ -- intended to touch them: keep whatever is already saved. A caller that wants every
+ -- channel gone passes '{}' explicitly -- it never relies on omission to mean removal.
+ select contacts into existing_contacts from public.product_storefronts where id=p_id;
+ v_contacts:=coalesce(p_contacts,existing_contacts,'{}'::jsonb);
  if jsonb_typeof(v_contacts)<>'object' or exists(select 1 from jsonb_object_keys(v_contacts)k where k not in('whatsapp','instagram','facebook','website','email')) then raise exception 'INVALID_CONTACTS';end if;
  url:=nullif(btrim(v_contacts->>'whatsapp'),'');if url is not null and url !~ '^https://wa\.me/[1-9][0-9]{7,14}$' then raise exception 'INVALID_CONTACTS';end if;
  url:=nullif(btrim(v_contacts->>'instagram'),'');if url is not null and url !~ '^https://(www\.)?instagram\.com/[A-Za-z0-9._-]+/?$' then raise exception 'INVALID_CONTACTS';end if;
  url:=nullif(btrim(v_contacts->>'facebook'),'');if url is not null and(length(url)>300 or url !~* '^https://(www\.)?facebook\.com(/[^@[:space:]]*)?$') then raise exception 'INVALID_CONTACTS';end if;
  url:=nullif(btrim(v_contacts->>'website'),'');if url is not null and(length(url)>300 or url !~* '^https://[a-z0-9.-]+\.[a-z]{2,}(:[0-9]+)?([/?#][^[:space:]]*)?$') then raise exception 'INVALID_CONTACTS';end if;
- url:=nullif(btrim(lower(v_contacts->>'email')),'');if url is not null and(length(url)>160 or url !~* '^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$') then raise exception 'INVALID_CONTACTS';end if;
+ -- Validated against the lowercased form, and that same form is what gets stored -- a
+ -- client-built mailto: link, or any later comparison, never has to re-normalize case.
+ url:=nullif(btrim(lower(v_contacts->>'email')),'');
+ if url is not null then
+ if length(url)>160 or url !~* '^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$' then raise exception 'INVALID_CONTACTS';end if;
+ v_contacts:=jsonb_set(v_contacts,'{email}',to_jsonb(url));
+ end if;
  update public.product_storefronts set name=btrim(p_name),description=btrim(p_description),contact=btrim(p_contact),logo_media_id=p_logo_media_id,contacts=v_contacts where id=p_id;
  perform private.touch_storefront(p_id);
  perform private.storefront_audit(p_id,'storefront_edited',jsonb_build_object('previousRevision',p_revision));
 end $$;
+-- The previous overload (dropped above) was revoked from anon/public and granted only to
+-- authenticated; this 7-argument signature is a new catalog entry (new OID) that starts
+-- with Postgres's own default -- EXECUTE granted to PUBLIC -- until told otherwise.
+revoke all on function public.save_product_storefront(uuid,bigint,text,text,text,uuid,jsonb) from public,anon,authenticated,service_role;
+grant execute on function public.save_product_storefront(uuid,bigint,text,text,text,uuid,jsonb) to authenticated;
 
 create or replace function private.storefront_json(p_id uuid) returns jsonb language sql stable set search_path='' as $$
  select jsonb_build_object('id',s.id,'name',s.name,'description',s.description,'contact',s.contact,'contacts',s.contacts,'logoMediaId',s.logo_media_id,'ownerUserId',s.owner_user_id,

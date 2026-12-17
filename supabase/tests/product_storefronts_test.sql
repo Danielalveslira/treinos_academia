@@ -52,6 +52,9 @@ select throws_ok($$select public.save_product_storefront((select v::uuid from sf
 select public.save_product_storefront((select v::uuid from sf_results where k='sf'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf')),'Another edit','Edited after financial quote','Contact',null,'{"whatsapp":"https://wa.me/5511999998888","email":"Contato@Example.INVALID"}');
 select ok(public.list_managed_storefronts()->'items'->0->>'canContract'='true','pending edit permits renewal of approved publication');
 select is(public.list_managed_storefronts()->'items'->0->'contacts'->>'whatsapp','https://wa.me/5511999998888','owner sees the pending unreviewed contacts');
+select is(public.list_managed_storefronts()->'items'->0->'contacts'->>'email','contato@example.invalid','stored e-mail is normalized to lowercase, not kept as typed');
+select public.save_product_storefront((select v::uuid from sf_results where k='sf'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf')),'Another edit','Edited after financial quote','Contact');
+select is(public.list_managed_storefronts()->'items'->0->'contacts'->>'whatsapp','https://wa.me/5511999998888','omitting p_contacts on an old-style call preserves what was already saved, never clears it');
 reset role;
 select ok(private.commercial_resource_visible((select v::uuid from sf_results where k='sf')),'unreviewed edit preserves approved public visibility');
 select is(public.public_product_catalog('detail','','',(select v from sf_results where k='sf'))->'groups'->0->>'brand','Edited storefront','draft never replaces approved public name');

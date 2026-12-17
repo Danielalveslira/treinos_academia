@@ -28,6 +28,8 @@ select public._wallet_credit_cash('75000000-0000-0000-0000-000000000001',100);
 select public._ledger_record('75000000-0000-0000-0000-000000000001','phase5-fixture-pro','cash','credit',100,'synthetic','fixture','phase5');
 select public._wallet_credit_cash('75000000-0000-0000-0000-000000000002',100);
 select public._ledger_record('75000000-0000-0000-0000-000000000002','phase5-fixture-space','cash','credit',100,'synthetic','fixture','phase5');
+select public._wallet_credit_cash('75000000-0000-0000-0000-000000000003',100);
+select public._ledger_record('75000000-0000-0000-0000-000000000003','phase5-fixture-fbmail','cash','credit',100,'synthetic','fixture','phase5');
 select pg_temp.pro_user(1);set local role authenticated;
 insert into pro_ids values('pro',(public.create_professional_listing('professional','75000000-0000-0000-0000-000000000011')->>'listingId')::uuid);
 select is(public.create_professional_listing('professional','75000000-0000-0000-0000-000000000011')->>'created','false','creation replay preserves identity');
@@ -172,6 +174,12 @@ select public.set_professional_listing_editorial((select v from pro_ids where k=
 reset role;
 select pg_temp.pro_admin();
 select public.set_professional_listing_editorial((select v from pro_ids where k='fbmail'),2,'approved','Approve synthetic facebook/email fixture');
+reset role;
+-- Approval alone never publishes (see "approved but unpaid stays private" above): a real
+-- contract is required before public_get_professional returns anything to check contacts on.
+reset role;select pg_temp.pro_user(3);set local role authenticated;
+insert into pro_ids values('order-fbmail',(public.quote_commercial_order((select v from pro_ids where k='fbmail'),'1',gen_random_uuid())->>'id')::uuid);
+select pg_temp.confirm_with_terms((select v from pro_ids where k='order-fbmail'),true);
 reset role;
 select pg_temp.set_test_user(null,true);set local role anon;
 select ok(
