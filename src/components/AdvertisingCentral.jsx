@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Box, Button, Flash, Select, Spinner, Text } from '@primer/react'
 import {
+  getAdvertisingCampaignById,
   getAdvertisingCampaigns,
   getAdvertisingCampaignsSummary,
 } from '../services/advertisingService'
@@ -11,31 +12,21 @@ import AdStatusCard from './advertising/AdStatusCard'
 import CreateAdWizard from './advertising/CreateAdWizard'
 import AdManagePage from './advertising/AdManagePage'
 
-// As quatro situações primárias (seção 4.1 do prompt de reestruturação); as demais keys de
+// As cinco situações primárias (seção 2.1 do prompt de simplificação): "Pendentes" agrupa
+// rascunho/em análise/reprovado/aprovado-sem-contratar (bucket virtual 'pending' do backend,
+// ver 20261223000012_advertising_campaign_lookup_and_pricing.sql) -- as demais keys de
 // STATUS_LABELS ficam no filtro complementar, para não transformar a listagem num painel
 // cheio de abas.
+const PENDING_KEYS = ['draft', 'submitted', 'rejected', 'approved_unpaid']
 const PRIMARY_FILTERS = [
   { value: null, label: 'Todos' },
   { value: 'live', label: 'Ativos' },
-  { value: 'submitted', label: 'Em análise' },
+  { value: 'pending', label: 'Pendentes' },
   { value: 'ended', label: 'Encerrados' },
 ]
 const COMPLEMENTARY_FILTERS = Object.keys(STATUS_LABELS).filter(
-  (key) => !PRIMARY_FILTERS.some((item) => item.value === key)
+  (key) => !PENDING_KEYS.includes(key) && !PRIMARY_FILTERS.some((item) => item.value === key)
 )
-const CAMPAIGN_PAGE_SIZE = 20
-
-async function findCampaign(accountId, adId) {
-  let after = null
-  while (true) {
-    const page = await getAdvertisingCampaigns(accountId, after)
-    const found = page.find((row) => row.ad_id === adId)
-    if (found || page.length < CAMPAIGN_PAGE_SIZE) return found || null
-    const nextAfter = page.at(-1).ad_id
-    if (nextAfter === after) return null
-    after = nextAfter
-  }
-}
 
 export default function AdvertisingCentral({ accountId, accountName }) {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -73,8 +64,7 @@ export default function AdvertisingCentral({ accountId, accountName }) {
     }
     let live = true
     setManagedError('')
-    // A RPC pagina em blocos de 20. O link direto pode apontar para uma página posterior.
-    findCampaign(accountId, managingId)
+    getAdvertisingCampaignById(accountId, managingId)
       .then((found) => {
         if (!live) return
         setManagedCampaign(found || null)
@@ -86,6 +76,15 @@ export default function AdvertisingCentral({ accountId, accountName }) {
     }
   }, [accountId, managingId])
 
+  // Resumo é só um complemento informativo: uma falha aqui nunca impede ver a lista real.
+  // Reaproveitado tanto na troca de conta quanto em refresh() (após qualquer mutação), para
+  // os contadores nunca ficarem defasados em relação à lista real.
+  const refreshSummary = useCallback(() => {
+    getAdvertisingCampaignsSummary(accountId)
+      .then((data) => setSummary(data))
+      .catch(() => {})
+  }, [accountId])
+
   const refresh = useCallback(async () => {
     try {
       const current = await getAdvertisingCampaigns(accountId, null, statusFilter)
@@ -93,10 +92,11 @@ export default function AdvertisingCentral({ accountId, accountName }) {
       let refreshedManaged = null
       if (managingId) {
         refreshedManaged = current.find((row) => row.ad_id === managingId)
-        if (!refreshedManaged) refreshedManaged = await findCampaign(accountId, managingId)
+        if (!refreshedManaged) refreshedManaged = await getAdvertisingCampaignById(accountId, managingId)
         if (refreshedManaged) setManagedCampaign(refreshedManaged)
       }
       setError('')
+      refreshSummary()
       return refreshedManaged && !current.includes(refreshedManaged)
         ? [...current, refreshedManaged]
         : current
@@ -104,7 +104,7 @@ export default function AdvertisingCentral({ accountId, accountName }) {
       setError(commercialError(e))
       throw e
     }
-  }, [accountId, statusFilter, managingId])
+  }, [accountId, statusFilter, managingId, refreshSummary])
 
   useEffect(() => {
     let live = true
@@ -119,16 +119,9 @@ export default function AdvertisingCentral({ accountId, accountName }) {
   }, [accountId, statusFilter])
 
   useEffect(() => {
-    // Resumo é só um complemento informativo: uma falha aqui nunca impede ver a lista real.
-    let live = true
     setSummary(null)
-    getAdvertisingCampaignsSummary(accountId)
-      .then((data) => live && setSummary(data))
-      .catch(() => {})
-    return () => {
-      live = false
-    }
-  }, [accountId])
+    refreshSummary()
+  }, [accountId, refreshSummary])
 
   if (wizard) {
     return (
@@ -172,7 +165,7 @@ export default function AdvertisingCentral({ accountId, accountName }) {
       >
         {summary ? (
           <Text as="p" sx={{ fontSize: 0, color: 'fg.muted' }}>
-            Total: {summary.total} · Ativos: {summary.live} · Em análise: {summary.submitted}
+            Total: {summary.total} · Ativos: {summary.live} · Pendências: {summary.pending}
           </Text>
         ) : (
           <Box />

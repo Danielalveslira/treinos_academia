@@ -6,16 +6,20 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { build } from 'esbuild'
 
-// Reestruturação do assistente de publicidade (PROMPT_EVOLUTUS_REESTRUTURACAO_PUBLICIDADE.md,
-// seção 5): três etapas, isolamento de rascunho por usuário/conta/modo/ID, imagem
-// selecionável antes de qualquer persistência (com remoção real), e duração/preço validados
-// contra a faixa real da oferta. Serviços de rede e StorefrontImage são stubs controlados
-// pelo próprio teste (globalThis.__caw*); MarkdownField/AdvertisingCreativePreview são reais.
+// Simplificação do assistente de publicidade
+// (PROMPT_EVOLUTUS_SIMPLIFICACAO_PUBLICIDADE_ANUNCIANTE_SUPERADMIN.md, seção 3): duas etapas
+// (onde/por quanto tempo -> conteúdo), submissão em uma única chamada final (sem o antigo
+// "salvar sem enviar" intermediário), conta de anunciante criada no mesmo envio quando ainda
+// não existe, isolamento de rascunho por usuário/conta/modo/ID, imagem selecionável antes de
+// qualquer persistência (com remoção real), e duração/preço validados contra a faixa real da
+// oferta já na Etapa 1. Serviços de rede e StorefrontImage são stubs controlados pelo próprio
+// teste (globalThis.__caw*); MarkdownField/AdvertisingCreativePreview são reais.
 let directory
 let mount
 
 const STUBS = {
   advertisingService: `
+    export const createAdvertisingAccount = (name) => globalThis.__cawCreateAccount(name)
     export const createAdvertisingCampaign = (accountId, values, requestId) =>
       globalThis.__cawCreate(accountId, values, requestId)
     export const editAdvertisingCampaign = (campaign, values, submit, desiredDays, clearMedia) =>
@@ -161,7 +165,7 @@ function tariffRow(code, { price = '7', minDays = 1, maxDays = 30, salesEnabled 
   return { code, salesEnabled, tariff: salesEnabled ? { price, minDays, maxDays } : null }
 }
 
-test('três etapas: cria o rascunho só ao avançar da Etapa 2, e só então chega na Etapa 3', async () => {
+test('duas etapas: nenhuma conta ou rascunho é criado antes do envio final da Etapa 2', async () => {
   globalThis.__cawUid = 'user-a1'
   globalThis.__cawSales = () => Promise.resolve([tariffRow('home_banner')])
   globalThis.__cawCommunities = () => Promise.resolve([])
@@ -175,22 +179,22 @@ test('três etapas: cria o rascunho só ao avançar da Etapa 2, e só então che
 
   const page = mount({ accountId: 'acc-1', accountName: 'Minha marca' })
   await tick()
-  assert.match(page.text(), /Etapa 1 de 3/)
+  assert.match(page.text(), /Etapa 1 de 2/)
   page.clickButton('Selecionar posicionamento Página inicial')
-  page.clickButton('Avançar')
-  assert.match(page.text(), /Etapa 2 de 3/)
+  page.clickButton('Continuar')
+  assert.match(page.text(), /Etapa 2 de 2/)
   assert.equal(createCalls, 0, 'nenhuma campanha é criada só por entrar na Etapa 2')
 
   page.setValue('Nome e título do anúncio', 'Minha campanha')
   page.setValue('Link de destino', 'https://exemplo.com.br')
-  page.clickButton('Avançar')
+  page.clickButton('Enviar para aprovação')
   await tick()
-  assert.equal(createCalls, 1, 'o rascunho é criado ao avançar da Etapa 2, não antes')
-  assert.match(page.text(), /Etapa 3 de 3/)
+  assert.equal(createCalls, 1, 'o rascunho só é criado no envio final')
+  assert.match(page.text(), /Enviado para aprovação/)
   page.unmount()
 })
 
-test('Etapa 2 nunca habilita avançar com um destino que não é HTTPS válido', async () => {
+test('Etapa 2 nunca habilita o envio com um destino que não é HTTPS válido', async () => {
   globalThis.__cawUid = 'user-a2'
   globalThis.__cawSales = () => Promise.resolve([tariffRow('home_banner')])
   globalThis.__cawCommunities = () => Promise.resolve([])
@@ -200,22 +204,22 @@ test('Etapa 2 nunca habilita avançar com um destino que não é HTTPS válido',
   const page = mount({ accountId: 'acc-2', accountName: 'Minha marca' })
   await tick()
   page.clickButton('Selecionar posicionamento Página inicial')
-  page.clickButton('Avançar')
+  page.clickButton('Continuar')
   page.setValue('Nome e título do anúncio', 'Minha campanha')
   page.setValue('Link de destino', 'http://sem-https.com')
-  assert.equal(page.findButton('Avançar').props.disabled, true)
+  assert.equal(page.findButton('Enviar para aprovação').props.disabled, true)
   page.setValue('Link de destino', 'https://user:pass@exemplo.com.br')
   assert.equal(
-    page.findButton('Avançar').props.disabled,
+    page.findButton('Enviar para aprovação').props.disabled,
     true,
-    'credenciais embutidas na URL também bloqueiam o avanço'
+    'credenciais embutidas na URL também bloqueiam o envio'
   )
   page.setValue('Link de destino', 'https://exemplo.com.br')
-  assert.equal(page.findButton('Avançar').props.disabled, false)
+  assert.equal(page.findButton('Enviar para aprovação').props.disabled, false)
   page.unmount()
 })
 
-test('Etapa 3 nunca corrige silenciosamente uma duração fora da faixa real da oferta', async () => {
+test('Etapa 1 nunca corrige silenciosamente uma duração fora da faixa real da oferta', async () => {
   globalThis.__cawUid = 'user-a3'
   globalThis.__cawSales = () => Promise.resolve([tariffRow('home_banner', { price: '7', minDays: 2, maxDays: 10 })])
   globalThis.__cawCommunities = () => Promise.resolve([])
@@ -226,33 +230,32 @@ test('Etapa 3 nunca corrige silenciosamente uma duração fora da faixa real da 
   const page = mount({ accountId: 'acc-3', accountName: 'Minha marca' })
   await tick()
   page.clickButton('Selecionar posicionamento Página inicial')
-  page.clickButton('Avançar')
-  page.setValue('Nome e título do anúncio', 'Minha campanha')
-  page.setValue('Link de destino', 'https://exemplo.com.br')
-  page.clickButton('Avançar')
-  await tick()
-  assert.match(page.text(), /Etapa 3 de 3/)
 
   page.setValue('Quantidade de dias', '')
   assert.match(page.text(), /Informe a quantidade de dias/)
-  assert.equal(page.findButton('Enviar para aprovação').props.disabled, true)
+  assert.equal(page.findButton('Continuar').props.disabled, true)
 
   page.setValue('Quantidade de dias', '20')
   assert.match(page.text(), /Escolha um valor entre 2 e 10 dias/)
   assert.equal(
-    page.findButton('Enviar para aprovação').props.disabled,
+    page.findButton('Continuar').props.disabled,
     true,
     '20 nunca é silenciosamente trocado por 10'
   )
 
   page.setValue('Quantidade de dias', '5')
   assert.doesNotMatch(page.text(), /Escolha um valor entre/)
-  assert.equal(page.findButton('Enviar para aprovação').props.disabled, false)
+  assert.equal(page.findButton('Continuar').props.disabled, false)
   assert.match(page.text(), /Total estimado: 35 EvoCash/)
+
+  page.clickButton('Continuar')
+  page.setValue('Nome e título do anúncio', 'Minha campanha')
+  page.setValue('Link de destino', 'https://exemplo.com.br')
+  assert.match(page.text(), /Duração: 5 dias/)
   page.unmount()
 })
 
-test('imagem local pendente nunca chama a rede; remover uma já enviada limpa a mídia no servidor', async () => {
+test('imagem local pendente nunca chama a rede; o envio real só acontece no envio final', async () => {
   globalThis.__cawUid = 'user-a4'
   globalThis.__cawSales = () => Promise.resolve([tariffRow('community_feed')])
   globalThis.__cawCommunities = () => Promise.resolve([{ id: 'community-1', name: 'Comunidade X' }])
@@ -272,7 +275,7 @@ test('imagem local pendente nunca chama a rede; remover uma já enviada limpa a 
   await tick()
   page.clickButton('Selecionar posicionamento Feed da comunidade')
   page.setValue('Comunidade que você administra', 'community-1')
-  page.clickButton('Avançar')
+  page.clickButton('Continuar')
   page.setValue('Nome e título do anúncio', 'Minha campanha')
   page.setValue('Link de destino', 'https://exemplo.com.br')
 
@@ -292,9 +295,9 @@ test('imagem local pendente nunca chama a rede; remover uma já enviada limpa a 
   await new Promise((resolve) => setTimeout(resolve, 100))
   page.flush()
   page.clickButton('Confirmar imagem')
-  page.clickButton('Avançar')
+  page.clickButton('Enviar para aprovação')
   await tick()
-  assert.equal(uploadCalls, 1, 'o envio real só acontece ao avançar, coordenado com o rascunho')
+  assert.equal(uploadCalls, 1, 'o envio real só acontece ao enviar, coordenado com o rascunho e a submissão')
   assert.equal(editCalls.at(-1).values.media_id, 'media-1')
   page.unmount()
 })
@@ -324,7 +327,10 @@ test('remover uma imagem já confirmada no servidor usa p_clear_media, não um m
     },
   })
   await tick()
-  assert.match(page.text(), /Etapa 2 de 3/, 'edição começa direto na Etapa 2, local é imutável')
+  assert.match(page.text(), /Etapa 1 de 2/, 'edição também começa na Etapa 1, só que com o local travado para leitura')
+  assert.match(page.text(), /não pode ser alterado depois de salvo/)
+  page.clickButton('Continuar')
+  await tick()
   page.clickButton('Remover imagem')
   await tick()
   assert.equal(editCalls.length, 1)
@@ -340,7 +346,7 @@ test('falha ao salvar depois do upload mantém a prévia e reutiliza a mídia no
   globalThis.__cawUpload = () => { uploads++; return Promise.resolve('media-retry') }
   globalThis.__cawEdit = () => {
     edits++
-    return edits === 1 ? Promise.reject(new Error('TEMPORARY_FAILURE')) : Promise.resolve({ version: 3, state: 'draft' })
+    return edits === 1 ? Promise.reject(new Error('TEMPORARY_FAILURE')) : Promise.resolve({ version: 3, state: 'submitted' })
   }
   const page = mount({
     accountId: 'acc-retry',
@@ -352,19 +358,21 @@ test('falha ao salvar depois do upload mantém a prévia e reutiliza a mídia no
       tariff: { salesEnabled: true, price: '7', minDays: 1, maxDays: 30 },
     },
   })
+  await tick()
+  page.clickButton('Continuar')
   page.selectFile({ name: 'foto.webp', type: 'image/webp' })
   await new Promise((resolve) => setTimeout(resolve, 100))
   page.flush()
   page.clickButton('Confirmar imagem')
-  page.clickButton('Avançar')
+  page.clickButton('Enviar para aprovação')
   await tick()
   assert.equal(uploads, 1)
-  assert.match(page.text(), /Ainda não enviada/)
-  page.clickButton('Avançar')
+  assert.match(page.text(), /Ainda não enviada/, 'o envio falhou: a prévia local continua visível, não foi trocada por nada')
+  page.clickButton('Enviar para aprovação')
   await tick()
-  assert.equal(uploads, 1, 'a mesma mídia é reutilizada, sem upload duplicado')
+  assert.equal(uploads, 1, 'a mesma mídia já enviada é reutilizada, sem upload duplicado')
   assert.equal(edits, 2)
-  assert.match(page.text(), /Etapa 3 de 3/)
+  assert.match(page.text(), /Enviado para aprovação/)
   page.unmount()
 })
 
@@ -414,7 +422,7 @@ test('retomar: reabrir o assistente de criação restaura o progresso salvo na m
   const first = mount({ accountId: 'acc-7', accountName: 'Minha marca' })
   await tick()
   first.clickButton('Selecionar posicionamento Página inicial')
-  first.clickButton('Avançar')
+  first.clickButton('Continuar')
   first.setValue('Nome e título do anúncio', 'Rascunho retomável')
   first.setValue('Link de destino', 'https://exemplo.com.br')
   await new Promise((resolve) => setTimeout(resolve, 700)) // aguarda o debounce de 600ms do save local
@@ -422,30 +430,85 @@ test('retomar: reabrir o assistente de criação restaura o progresso salvo na m
 
   const second = mount({ accountId: 'acc-7', accountName: 'Minha marca' })
   await tick()
-  assert.match(second.text(), /Etapa 2 de 3/, 'retoma na etapa onde parou')
+  assert.match(second.text(), /Etapa 2 de 2/, 'retoma na etapa onde parou')
   assert.match(second.text(), /Rascunho retomável/, 'retoma o título digitado antes da interrupção')
-  assert.equal(second.findButton('Avançar').props.disabled, false)
+  assert.equal(second.findButton('Enviar para aprovação').props.disabled, false)
   second.unmount()
 })
 
-test('clique duplo em Avançar da Etapa 2 cria a campanha uma única vez', async () => {
+test('um progresso salvo pelo antigo assistente de 3 etapas nunca tenta retomar numa etapa inexistente', async () => {
+  globalThis.__cawUid = 'user-a9'
+  globalThis.__cawSales = () => Promise.resolve([tariffRow('home_banner')])
+  globalThis.__cawCommunities = () => Promise.resolve([])
+
+  sessionStorage.setItem(
+    'evolutus:ad-wizard:user-a9:acc-9:create',
+    JSON.stringify({
+      step: 3,
+      placement: 'home_banner',
+      values: { title: 'Rascunho do assistente antigo', description: '', destination: '', media_id: null },
+    })
+  )
+
+  const page = mount({ accountId: 'acc-9', accountName: 'Minha marca' })
+  await tick()
+  assert.match(page.text(), /Etapa 2 de 2/, 'a etapa 3 salva por uma aba antiga é limitada à última etapa que ainda existe')
+  page.unmount()
+})
+
+test('clique duplo em Enviar para aprovação cria a campanha uma única vez', async () => {
   globalThis.__cawUid = 'user-a8'
   globalThis.__cawSales = () => Promise.resolve([tariffRow('home_banner')])
   globalThis.__cawCommunities = () => Promise.resolve([])
   let createCalls = 0
   globalThis.__cawCreate = () =>
     new Promise((resolve) => setTimeout(() => { createCalls++; resolve('ad-new-8') }, 20))
-  globalThis.__cawEdit = (campaign) => Promise.resolve({ version: (campaign.version || 1) + 1, state: 'draft' })
+  globalThis.__cawEdit = (campaign) => Promise.resolve({ version: (campaign.version || 1) + 1, state: 'submitted' })
 
   const page = mount({ accountId: 'acc-8', accountName: 'Minha marca' })
   await tick()
   page.clickButton('Selecionar posicionamento Página inicial')
-  page.clickButton('Avançar')
+  page.clickButton('Continuar')
   page.setValue('Nome e título do anúncio', 'Minha campanha')
   page.setValue('Link de destino', 'https://exemplo.com.br')
-  page.clickButton('Avançar')
-  page.clickButton('Avançar')
+  page.clickButton('Enviar para aprovação')
+  page.clickButton('Enviar para aprovação')
   await tick(); await tick()
   assert.equal(createCalls, 1, 'o lock de envio impede uma segunda criação por clique duplicado')
+  page.unmount()
+})
+
+test('sem conta ainda: o nome do anunciante é coletado na Etapa 1 e a conta é criada junto no envio final', async () => {
+  globalThis.__cawUid = 'user-a10'
+  globalThis.__cawSales = () => Promise.resolve([tariffRow('home_banner')])
+  globalThis.__cawCommunities = () => Promise.resolve([])
+  let accountCalls = 0
+  globalThis.__cawCreateAccount = (name) => {
+    accountCalls++
+    assert.equal(name, 'Minha nova marca')
+    return Promise.resolve('acc-new-10')
+  }
+  let createdWithAccount = null
+  globalThis.__cawCreate = (accountId) => {
+    createdWithAccount = accountId
+    return Promise.resolve('ad-new-10')
+  }
+  globalThis.__cawEdit = (campaign, values, submit) =>
+    Promise.resolve({ version: (campaign.version || 1) + 1, state: submit ? 'submitted' : 'draft' })
+
+  const page = mount({ accountId: null, accountName: '' })
+  await tick()
+  page.clickButton('Selecionar posicionamento Página inicial')
+  assert.equal(page.findButton('Continuar').props.disabled, true, 'sem nome de anunciante, não avança')
+  page.setValue('Nome do anunciante', 'Minha nova marca')
+  assert.equal(page.findButton('Continuar').props.disabled, false)
+  page.clickButton('Continuar')
+  page.setValue('Nome e título do anúncio', 'Minha campanha')
+  page.setValue('Link de destino', 'https://exemplo.com.br')
+  page.clickButton('Enviar para aprovação')
+  await tick()
+  assert.equal(accountCalls, 1, 'a conta é criada uma única vez, só no envio final')
+  assert.equal(createdWithAccount, 'acc-new-10', 'a campanha usa a conta recém-criada, não a antiga prop nula')
+  assert.match(page.text(), /Enviado para aprovação/)
   page.unmount()
 })

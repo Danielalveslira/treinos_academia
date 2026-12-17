@@ -19,6 +19,11 @@ const BADGE_VARIANT = {
   archived: 'secondary',
 }
 
+// Ações que já abrem o gerenciamento (mesmo destino do botão "Gerenciar"): mostrar os dois
+// seria um segundo botão redundante (seção 2.1 do prompt de simplificação). Só 'edit' leva a
+// um destino genuinamente diferente (o assistente, não o gerenciamento).
+const MANAGE_EQUIVALENT_ACTIONS = ['resume', 'contract', 'view_schedule', 'view', 'view_reason', 'track_review']
+
 // Card compacto da listagem (seção 4.1 do prompt de reestruturação): uma ação principal
 // contextual + "Gerenciar", sem histórico, pagamento ou contratação expandidos aqui dentro
 // -- isso tudo vive na página de gerenciamento própria (AdManagePage), aberta pelo
@@ -27,8 +32,10 @@ export default function AdStatusCard({ campaign, onEdit, onManage }) {
   const status = deriveAdStatus(campaign)
   const hasFeed = campaign.placements?.some((item) => item.code === 'community_feed')
 
+  const action = status.primaryAction
+  const showManageButton = !action || action.type === 'wait' || action.type === 'edit'
+
   function primaryButton() {
-    const action = status.primaryAction
     if (!action || action.type === 'wait') return null
     if (action.type === 'edit')
       return (
@@ -36,7 +43,7 @@ export default function AdStatusCard({ campaign, onEdit, onManage }) {
           {action.label}
         </Button>
       )
-    if (['resume', 'contract', 'view_schedule', 'view', 'view_reason', 'track_review'].includes(action.type))
+    if (MANAGE_EQUIVALENT_ACTIONS.includes(action.type))
       return (
         <Button variant="primary" onClick={() => onManage?.(campaign)}>
           {action.label}
@@ -102,7 +109,7 @@ export default function AdStatusCard({ campaign, onEdit, onManage }) {
 
       <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, mt: 2 }}>
         {primaryButton()}
-        <Button onClick={() => onManage?.(campaign)}>Gerenciar</Button>
+        {showManageButton && <Button onClick={() => onManage?.(campaign)}>Gerenciar</Button>}
       </Box>
     </Box>
   )

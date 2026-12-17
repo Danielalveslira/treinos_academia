@@ -38,6 +38,12 @@ function AdMetricsTab({ userId, ads }) {
 }
 function AdvertiserAdmin() { return createElement('div', { 'data-testid': 'advertiser-admin' }, 'Anunciantes reais') }
 function AdvertisingAdmin() { return createElement('div', { 'data-testid': 'advertising-admin' }, 'Canais de publicidade reais') }
+// Componente real faz uma chamada de RPC de verdade (getAdvertisingCampaigns) -- sem este
+// stub, o lazy-import o carrega sem fixture nenhuma (nenhum Supabase de verdade neste
+// harness), e o módulo real tenta inicializar um client sem env vars, derrubando a árvore
+// inteira do React antes mesmo da lista institucional aparecer (o timeout genérico que este
+// smoke já teve: esperar "Oferta institucional" nunca aparecer porque a página toda quebrou).
+function CommercialCampaignsPanel() { return createElement('div', { 'data-testid': 'commercial-campaigns-panel' }, 'Anúncios de usuários reais') }
 function CommercialAdmin() { return createElement('div', { 'data-testid': 'commercial-admin' }, 'Vitrines e parceiros reais') }
 function CommercialEngineAdmin() { return createElement('div', { 'data-testid': 'commercial-engine-admin' }, 'Motor comercial real') }
 function ApprovalsQueue() { return createElement('div', { 'data-testid': 'approvals-queue' }, 'Fila de aprovações real') }
@@ -76,6 +82,7 @@ await build({
           [/features\/adMetrics\/components\/AdMetricsTab$/, 'AdMetricsTab', true],
           [/features\/adMetrics\/components\/AdvertiserAdmin$/, 'AdvertiserAdmin', true],
           [/components\/AdvertisingAdmin$/, 'AdvertisingAdmin', true],
+          [/components\/advertising\/CommercialCampaignsPanel$/, 'CommercialCampaignsPanel', true],
           [/components\/CommercialAdmin$/, 'CommercialAdmin', true],
           [/components\/CommercialEngineAdmin$/, 'CommercialEngineAdmin', true],
           [/services\/commercialOverviewService$/, 'getCommercialPendingCounts'],
@@ -151,6 +158,25 @@ async function selectTab(page, label, areaLabel) {
   )
 }
 
+// Sem isto, uma exceção de JS (ex.: um import quebrado por falta de stub) só aparecia como
+// um "locator.waitFor: Timeout 30000ms exceeded" genérico, minutos depois do erro real --
+// este listener imprime a exceção no instante em que ela acontece, com o rótulo do bloco
+// onde ocorreu, e também guarda tudo em page.__diagErrors para o diagnóstico do catch final.
+function watchDiagnostics(page, label) {
+  page.__diagErrors = []
+  page.on('pageerror', (e) => {
+    page.__diagErrors.push(e.message)
+    console.error(`PAGE_ERROR[${label}]`, e.message)
+  })
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      page.__diagErrors.push(msg.text())
+      console.error(`CONSOLE_ERROR[${label}]`, msg.text())
+    }
+  })
+  return page.__diagErrors
+}
+
 let browser
 try {
   browser = await chromium.launch({
@@ -165,8 +191,7 @@ try {
   for (const width of WIDTHS) {
     const context = await browser.newContext({ viewport: { width, height: 844 } })
     const page = await context.newPage()
-    const errors = []
-    page.on('pageerror', (e) => errors.push(e.message))
+    const errors = watchDiagnostics(page, `width=${width}`)
     await page.goto(origin + '/')
     await page.getByText('Aprovações pendentes').waitFor()
 
@@ -184,7 +209,11 @@ try {
     assert.equal(await page.getByText('Aprovações pendentes').count(), 0)
 
     await page.getByRole('button', { name: 'Publicidade', exact: true }).click()
+    // Aba padrão "Anúncios" já unifica institucionais e de usuários (seção 6.1 do prompt de
+    // simplificação): as duas listas (fixture institucional + stub de CommercialCampaignsPanel)
+    // aparecem juntas sob o filtro "Todos".
     await page.getByText('Oferta institucional').waitFor()
+    await page.getByText('Anúncios de usuários reais').waitFor()
     // Cada aba precisa ser alcançável -- direto ou pelo menu de overflow do
     // UnderlineNav em larguras estreitas -- e a própria subnav não pode estourar a
     // página mesmo colapsada.
@@ -194,16 +223,35 @@ try {
       `subnav de Publicidade não estoura a página em ${width}px`
     )
 
+    // Filtro Todos/Usuários/Institucionais: isola cada grupo sem sair da aba Anúncios.
+    await page.getByRole('button', { name: 'Usuários', exact: true }).click()
+    await page.getByText('Anúncios de usuários reais').waitFor()
+    assert.equal(await page.getByText('Oferta institucional').count(), 0, 'filtro Usuários esconde a lista institucional')
+    await page.getByRole('button', { name: 'Institucionais', exact: true }).click()
+    await page.getByText('Oferta institucional').waitFor()
+    assert.equal(
+      await page.getByText('Anúncios de usuários reais').count(),
+      0,
+      'filtro Institucionais esconde a lista de usuários'
+    )
+    await page.getByRole('button', { name: 'Todos', exact: true }).click()
+    await page.getByText('Oferta institucional').waitFor()
+    await page.getByText('Anúncios de usuários reais').waitFor()
+
+    // "Gerenciar anunciantes" abre o painel de anunciantes como ação secundária, sem sair
+    // da aba Anúncios (não é mais uma aba irmã própria).
+    await page.getByRole('button', { name: 'Gerenciar anunciantes', exact: true }).click()
+    await page.getByText('Anunciantes reais').waitFor()
+    await page.getByRole('button', { name: 'Fechar', exact: true }).click()
+    assert.equal(await page.getByText('Anunciantes reais').count(), 0, '"Fechar" esconde o painel de anunciantes de novo')
+
     // Vitrines e Financeiro > Motor comercial abrem direto, sem cartão "Abrir" no meio.
     await selectTab(page, 'Vitrines e parceiros', 'Publicidade')
     await page.getByText('Vitrines e parceiros reais').waitFor()
     assert.equal(await page.getByRole('button', { name: 'Abrir', exact: true }).count(), 0)
 
-    await selectTab(page, 'Canais', 'Publicidade')
+    await selectTab(page, 'Espaços e preços', 'Publicidade')
     await page.getByText('Canais de publicidade reais').waitFor()
-
-    await selectTab(page, 'Anunciantes', 'Publicidade')
-    await page.getByText('Anunciantes reais').waitFor()
 
     await selectTab(page, 'Resultados', 'Publicidade')
     await page.getByText('Resultados reais').waitFor()
@@ -229,6 +277,7 @@ try {
   {
     const context = await browser.newContext({ viewport: { width: 390, height: 700 } })
     const page = await context.newPage()
+    watchDiagnostics(page, 'scroll-reset')
     await page.goto(origin + '/?path=' + encodeURIComponent('/admin/parcerias?area=publicidade'))
     await page.getByText('Oferta institucional').waitFor()
     await page.evaluate(() => window.scrollTo(0, 400))
@@ -252,6 +301,7 @@ try {
   {
     const context = await browser.newContext({ viewport: { width: 1024, height: 900 } })
     const page = await context.newPage()
+    watchDiagnostics(page, 'keyboard-nav')
     await page.goto(origin + '/')
     await page.getByText('Aprovações pendentes').waitFor()
     const inicioBtn = page.getByRole('button', { name: 'Início', exact: true })
@@ -266,6 +316,38 @@ try {
     results.push({ keyboardNav: true, passed: true })
   }
 
+  // 4) O painel "Gerenciar anunciantes" é escopado a Publicidade > Anúncios: abri-lo e
+  // depois trocar de área não pode deixá-lo vazando por cima do conteúdo de outra área,
+  // nem reaparecer sozinho ao voltar para Publicidade sem um novo clique explícito.
+  {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 900 } })
+    const page = await context.newPage()
+    watchDiagnostics(page, 'advertiser-panel-leak')
+    await page.goto(origin + '/?path=' + encodeURIComponent('/admin/parcerias?area=publicidade'))
+    await page.getByText('Oferta institucional').waitFor()
+    await page.getByRole('button', { name: 'Gerenciar anunciantes', exact: true }).click()
+    await page.getByText('Anunciantes reais').waitFor()
+
+    await page.getByRole('button', { name: 'Financeiro', exact: true }).click()
+    await page.getByText('Motor comercial real').waitFor()
+    assert.equal(
+      await page.getByText('Anunciantes reais').count(),
+      0,
+      'painel de anunciantes não pode continuar aberto depois de trocar para Financeiro'
+    )
+
+    await page.getByRole('button', { name: 'Publicidade', exact: true }).click()
+    await page.getByText('Oferta institucional').waitFor()
+    assert.equal(
+      await page.getByText('Anunciantes reais').count(),
+      0,
+      'voltar para Publicidade não reabre sozinho o painel de anunciantes'
+    )
+
+    await context.close()
+    results.push({ advertiserPanelScoped: true, passed: true })
+  }
+
   console.log(JSON.stringify(results))
 } catch (error) {
   for (const context of browser?.contexts() || [])
@@ -273,6 +355,9 @@ try {
       await page
         .screenshot({ path: join(tmpdir(), 'commercial-nav-failure.png'), fullPage: true })
         .catch(() => {})
+      if (page.__diagErrors?.length) {
+        console.error('BROWSER_DIAGNOSTIC_ERRORS', JSON.stringify(page.__diagErrors))
+      }
       console.error(
         'BROWSER_DIAGNOSTIC',
         await page.evaluate(() => document.body.innerText).catch(() => '')

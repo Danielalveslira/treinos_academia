@@ -1,4 +1,4 @@
-// Browser UX harness for the "Meus anúncios" restructure (card list + 3-step wizard).
+// Browser UX harness for the "Meus anúncios" restructure (card list + 2-step wizard).
 // All advertising/community/media RPCs are synthetic fixtures; SQL authorization and the
 // consolidated status/delivery projection are tested separately with pgTAP
 // (advertising_campaigns_test.sql, advertising_desired_duration_delivery_test.sql).
@@ -69,8 +69,21 @@ async function getAdvertisingCampaignsSummary(accountId) {
   return {
     total: rows.length,
     live: rows.filter((r) => r.delivery_state === 'active').length,
-    submitted: rows.filter((r) => r.moderation_state !== 'approved' && r.state === 'submitted').length,
+    pending: rows.filter((r) =>
+      r.moderation_state === 'archived' || r.state === 'archived'
+        ? false
+        : r.moderation_state === 'suspended'
+          ? false
+          : r.advertiser_paused
+            ? false
+            : r.moderation_state !== 'approved' || r.expires_at == null
+    ).length,
   }
+}
+async function getAdvertisingCampaignById(accountId, adId) {
+  track('get_advertising_campaign_by_id', { accountId, adId })
+  const row = store.get(adId)
+  return row ? { ...row } : null
 }
 async function getAdvertisingSalesStatus() {
   track('advertising_sales_status', {})
@@ -175,7 +188,7 @@ await build({
         b.onLoad({ filter: /.*/, namespace: 'fixture-ads' }, () => ({
           contents:
             shared +
-            '\nexport { createAdvertisingAccount, getAdvertisingCampaigns, getAdvertisingCampaignsSummary, getAdvertisingSalesStatus, createAdvertisingCampaign, editAdvertisingCampaign, interruptAdvertisingCampaign, confirmAdvertisingPauseLimit, resumeMyAdvertisingCampaign, archiveAdvertisingCampaign, getAdvertisingRevisions, getAdvertiserAdvertisingOperations, getAdvertisingOrders, getCommunityAdvertisingPermissions, configureCommunityAdvertising }',
+            '\nexport { createAdvertisingAccount, getAdvertisingCampaigns, getAdvertisingCampaignById, getAdvertisingCampaignsSummary, getAdvertisingSalesStatus, createAdvertisingCampaign, editAdvertisingCampaign, interruptAdvertisingCampaign, confirmAdvertisingPauseLimit, resumeMyAdvertisingCampaign, archiveAdvertisingCampaign, getAdvertisingRevisions, getAdvertiserAdvertisingOperations, getAdvertisingOrders, getCommunityAdvertisingPermissions, configureCommunityAdvertising }',
           loader: 'js',
         }))
         b.onLoad({ filter: /.*/, namespace: 'fixture-communities' }, () => ({
@@ -306,7 +319,7 @@ try {
     const page = await context.newPage()
     await page.goto(origin + '/')
     const card = page.getByTestId('ad-ad-stale')
-    await card.getByRole('button', { name: 'Gerenciar', exact: true }).click()
+    await card.getByRole('button', { name: 'Ver anúncio', exact: true }).click()
     await page.getByRole('button', { name: 'Pausar anúncio', exact: true }).click()
     await page.evaluate(() => { const row = window.__adsStore.get('ad-stale'); row.pauses_available = 0; row.pauses_used = 3; row.pause_operation_id = 18 })
     await page.getByRole('button', { name: 'Confirmar pausa', exact: true }).click()
@@ -328,7 +341,7 @@ try {
     const page = await context.newPage()
     await page.goto(origin + '/')
     const card = page.getByTestId('ad-ad-limit')
-    await card.getByRole('button', { name: 'Gerenciar', exact: true }).click()
+    await card.getByRole('button', { name: 'Ver anúncio', exact: true }).click()
     await page.getByRole('button', { name: 'Pausar anúncio', exact: true }).click()
     await page.getByText('Limite de pausas atingido', { exact: true }).waitFor()
     await page.getByRole('button', { name: 'Cancelar', exact: true }).click()
@@ -355,7 +368,7 @@ try {
     await page.goto(origin + '/')
     await page.getByRole('button', { name: 'Criar anúncio', exact: true }).click()
     await page.getByText('Página inicial', { exact: true }).click()
-    await page.getByRole('button', { name: 'Avançar', exact: true }).click()
+    await page.getByRole('button', { name: 'Continuar', exact: true }).click()
     assert.equal(await page.getByLabel('Descrição curta').count(), 0)
     assert.equal(await page.locator('input[type=file]').count(), 0)
     await page.getByLabel('Nome e título do anúncio').fill('Título do banner')
@@ -365,8 +378,9 @@ try {
     await context.close()
   }
 
-  // Full creation wizard: only sellable locations appear; the selected image stays local
-  // until advancing from content; duration and estimated price appear at review.
+  // Full creation wizard (duas etapas): só espaços vendáveis aparecem; duração/preço
+  // estimado já na Etapa 1; a imagem selecionada fica só local até o envio final, que cria
+  // conta/rascunho, envia a imagem e submete numa única ação.
   {
     const context = await browser.newContext({ viewport: { width: 390, height: 900 } })
     const page = await context.newPage()
@@ -376,8 +390,10 @@ try {
     assert.equal(await page.getByText('Vários espaços do Evolutus', { exact: true }).count(), 0)
     assert.equal(await page.getByText('Progresso', { exact: true }).count(), 0)
     await page.getByLabel('Comunidade que você administra').selectOption('c1')
-    const advance1 = page.getByRole('button', { name: 'Avançar', exact: true })
-    assert.equal(await advance1.isDisabled(), false, 'feed com comunidade autorizada pode avançar')
+    await page.getByLabel('Quantidade de dias').fill('5')
+    await page.getByText('Total estimado: 35 EvoCash', { exact: true }).waitFor()
+    const advance1 = page.getByRole('button', { name: 'Continuar', exact: true })
+    assert.equal(await advance1.isDisabled(), false, 'feed com comunidade autorizada e duração válida pode continuar')
     await advance1.click()
 
     await page.getByLabel('Nome e título do anúncio').fill('Novo anúncio E2E')
@@ -391,12 +407,9 @@ try {
     await page.getByRole('button', { name: 'Confirmar imagem', exact: true }).click()
     await page.getByText('Prévia da imagem no feed', { exact: true }).waitFor({ state: 'detached' })
     assert.equal(await page.evaluate(() => window.__adsCalls.some((c) => c.name === 'upload_storefront_image')), false)
-    await page.getByRole('button', { name: 'Avançar', exact: true }).click()
-    await page.getByLabel('Quantidade de dias').fill('5')
-    await page.getByText('Total estimado: 35 EvoCash', { exact: true }).waitFor()
-    assert.equal(await page.evaluate(() => window.__adsCalls.some((c) => c.name === 'upload_storefront_image')), true)
     await page.getByRole('button', { name: 'Enviar para aprovação', exact: true }).click()
     await page.getByText('Status atual: Em análise.', { exact: false }).waitFor()
+    assert.equal(await page.evaluate(() => window.__adsCalls.some((c) => c.name === 'upload_storefront_image')), true)
     assert.equal(
       await page.evaluate(() =>
         window.__adsCalls.some(

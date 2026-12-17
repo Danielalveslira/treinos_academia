@@ -1,55 +1,23 @@
-import StorefrontImage from './StorefrontImage'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import {
-  Box,
-  Button,
-  Checkbox,
-  Dialog,
-  Flash,
-  FormControl,
-  Heading,
-  Label,
-  Spinner,
-  Text,
-  TextInput,
-} from '@primer/react'
+import { Box, Button, Checkbox, Dialog, Flash, FormControl, Heading, Label, Spinner, Text, TextInput } from '@primer/react'
 import {
   configureAdvertisingPlacement,
-  getAdvertisingOperations,
-  getAdvertisingCampaigns,
   getAdvertisingInventory,
-  resumeAdvertisingCampaign,
   setAdvertisingNetwork,
-  adminSuspendAdvertisingCampaign,
 } from '../services/advertisingService'
+import { publishCommercialPrice } from '../services/commercialService'
 import { reauthenticatePricingAdmin } from '../services/evocashPricingService'
 import { AuthCaptcha } from './AuthCaptcha'
 import { authCaptchaRequired, takeCaptchaToken } from '../utils/authCaptcha'
-import { commercialDate, commercialError } from '../utils/commercial'
-import { deriveAdStatus } from '../utils/advertisingStatus'
-import { placementsSummary } from '../utils/placementLabels'
+import { commercialError, validCommercialPrice } from '../utils/commercial'
 
-const OPERATION_LABELS = {
-  advertiser_pause: 'Pausado pelo anunciante',
-  advertiser_resume: 'Retomado pelo anunciante',
-  suspend_pause_limit: 'Suspenso pelo limite de pausas',
-  admin_suspend: 'Suspenso pela administração',
-  advertising_suspension_recovered: 'Pausa antiga recuperada',
-  suspend: 'Suspenso pela administração',
-  resume: 'Liberado pela administração',
-  approve: 'Aprovado',
-  reject: 'Reprovado',
-  archive: 'Arquivado',
-}
-
-// Aprovar/reprovar campanhas e impulsionamentos vive na fila unificada (ApprovalsQueue.jsx,
-// seção Aprovações) -- aqui ficam só os espaços publicitários (capacidade, vendas,
-// veiculação, pacote global) e a gestão do que já está aprovado (suspender/retomar
-// veiculação), nunca a revisão editorial em si.
+// Espaços e preços (seção 6.2 do prompt de simplificação): capacidade, vendas, veiculação
+// E o preço vigente de cada espaço, com edição direta -- reaproveitando a mesma RPC de
+// publicação de preço já usada no motor comercial (Financeiro), só com um atalho mais
+// conveniente aqui. A gestão de anúncios em si (aprovar/reprovar/suspender) vive na aba
+// Anúncios de AdminSponsoredAds.jsx (institucionais + comerciais já unificados lá).
 export default function AdvertisingAdmin() {
-  const [section, setSection] = useState('campaigns')
   const [data, setData] = useState(null)
-  const [operations, setOperations] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [dialog, setDialog] = useState(null)
@@ -61,17 +29,13 @@ export default function AdvertisingAdmin() {
   const [captchaVerified, setCaptchaVerified] = useState(!authCaptchaRequired)
 
   const refresh = useCallback(async () => {
-    const [inventory, campaigns] = await Promise.all([
-      getAdvertisingInventory(),
-      getAdvertisingCampaigns(null),
-    ])
-    setData({ inventory, campaigns })
+    setData({ inventory: await getAdvertisingInventory() })
   }, [])
   useEffect(() => {
     let live = true
-    Promise.all([getAdvertisingInventory(), getAdvertisingCampaigns(null)])
-      .then(([inventory, campaigns]) => {
-        if (live) setData({ inventory, campaigns })
+    getAdvertisingInventory()
+      .then((inventory) => {
+        if (live) setData({ inventory })
       })
       .catch((e) => {
         if (live) setError(commercialError(e))
@@ -82,7 +46,7 @@ export default function AdvertisingAdmin() {
   }, [])
 
   function openDialog(kind, target, values = {}) {
-    setDialog({ kind, target })
+    setDialog({ kind, target, requestId: crypto.randomUUID() })
     setForm({ ...values })
     setReason('')
     setPassword('')
@@ -111,69 +75,60 @@ export default function AdvertisingAdmin() {
     }
   }
 
-  const activeCampaigns = (data?.campaigns || []).filter(
-    (c) => c.expires_at && ['approved', 'suspended'].includes(c.moderation_state)
-  )
+  const priceInvalid =
+    dialog?.kind === 'price' && !validCommercialPrice(form.price, form.minDays, form.maxDays)
 
   return (
     <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
       <Heading as="h2" sx={{ fontSize: 2 }}>
-        Publicidade
+        Espaços e preços
       </Heading>
-      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, my: 3 }}>
-        <Button
-          variant={section === 'campaigns' ? 'primary' : 'default'}
-          onClick={() => setSection('campaigns')}
+      <Text as="p">
+        Reduzir o limite de anúncios simultâneos não cancela contratos vigentes. Pausar novas
+        contratações preserva a veiculação já contratada; desligar a veiculação gera registro
+        operacional.
+      </Text>
+      {error && <Flash variant="danger">{error}</Flash>}
+      {!data && !error && <Spinner />}
+      {data?.inventory.placements.map((p) => (
+        <Box
+          key={`${p.code}:${p.revision}`}
+          sx={{ border: '1px solid', borderColor: 'border.default', borderRadius: 2, p: 3, my: 2 }}
         >
-          Anúncios publicados
-        </Button>
-        <Button
-          variant={section === 'settings' ? 'primary' : 'default'}
-          onClick={() => setSection('settings')}
-        >
-          Configurações
-        </Button>
-      </Box>
-      <Box hidden={section !== 'settings'}>
-        <Heading as="h2" sx={{ fontSize: 2 }}>
-          Espaços de anúncio
-        </Heading>
-        <Text as="p">
-          Reduzir o limite de anúncios simultâneos não cancela contratos vigentes. Pausar novas
-          contratações preserva a veiculação já contratada; desligar a veiculação gera registro
-          operacional.
-        </Text>
-        {error && <Flash variant="danger">{error}</Flash>}
-        {!data && !error && <Spinner />}
-        {data?.inventory.placements.map((p) => (
-          <Box
-            key={`${p.code}:${p.revision}`}
-            sx={{
-              border: '1px solid',
-              borderColor: 'border.default',
-              borderRadius: 2,
-              p: 3,
-              my: 2,
-            }}
-          >
-            <Heading as="h3" sx={{ fontSize: 2 }}>
-              {p.name}
-            </Heading>
-            <Text as="p" sx={{ color: 'fg.muted' }}>
-              {p.description}
-            </Text>
-            <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', my: 2 }}>
-              <Label>Limite: {p.capacity} simultâneos</Label>
-              <Label>{p.activeContracts || 0} campanhas com contrato vigente</Label>
-              <Label variant={p.sales_enabled ? 'success' : 'default'}>
-                {p.sales_enabled ? 'Aceitando novas compras' : 'Novas compras desativadas'}
-              </Label>
-              <Label variant={p.delivery_enabled ? 'success' : 'danger'}>
-                {p.delivery_enabled
-                  ? 'Exibição dos contratos permitida'
-                  : 'Exibição dos contratos desligada'}
-              </Label>
-            </Box>
+          <Heading as="h3" sx={{ fontSize: 2 }}>
+            {p.name}
+          </Heading>
+          <Text as="p" sx={{ color: 'fg.muted' }}>
+            {p.description}
+          </Text>
+          <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', my: 2 }}>
+            <Label>Limite: {p.capacity} simultâneos</Label>
+            <Label>{p.activeContracts || 0} campanhas com contrato vigente</Label>
+            <Label variant={p.sales_enabled ? 'success' : 'default'}>
+              {p.sales_enabled ? 'Aceitando novas compras' : 'Novas compras desativadas'}
+            </Label>
+            <Label variant={p.delivery_enabled ? 'success' : 'danger'}>
+              {p.delivery_enabled ? 'Exibição dos contratos permitida' : 'Exibição dos contratos desligada'}
+            </Label>
+          </Box>
+          <Box sx={{ p: 2, bg: 'canvas.subtle', borderRadius: 2, mb: 2 }}>
+            {p.tariff?.price ? (
+              <Text as="p">
+                Preço vigente: {p.tariff.price} EvoCash/dia · {p.tariff.minDays} a {p.tariff.maxDays} dias
+              </Text>
+            ) : (
+              <Text as="p" sx={{ color: 'fg.muted' }}>
+                Sem preço publicado para este espaço.
+              </Text>
+            )}
+            {p.futureTariff?.price && (
+              <Text as="p" sx={{ fontSize: 0, color: 'fg.muted' }}>
+                Próximo preço agendado: {p.futureTariff.price} EvoCash/dia a partir de{' '}
+                {new Date(p.futureTariff.activeFrom).toLocaleDateString('pt-BR')}
+              </Text>
+            )}
+          </Box>
+          <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap' }}>
             <Button
               disabled={busy}
               onClick={() =>
@@ -186,174 +141,45 @@ export default function AdvertisingAdmin() {
             >
               Configurar
             </Button>
-          </Box>
-        ))}
-        {data && (
-          <Box
-            sx={{
-              border: '1px solid',
-              borderColor: 'border.default',
-              borderRadius: 2,
-              p: 3,
-              my: 2,
-            }}
-          >
-            <Heading as="h3" sx={{ fontSize: 2 }}>
-              Posicionamentos do pacote global
-            </Heading>
-            <Text as="p" sx={{ color: 'fg.muted' }}>
-              Mudanças valem só para novas campanhas; contratos já preparados preservam seu
-              conjunto.
-            </Text>
-            <Text as="p">
-              {data.inventory.networkPlacements
-                .map((code) => data.inventory.placements.find((p) => p.code === code)?.name || code)
-                .join(' · ') || 'Nenhum posicionamento selecionado.'}
-            </Text>
-            <Button
-              disabled={busy}
-              onClick={() =>
-                openDialog('network', null, { codes: data.inventory.networkPlacements })
-              }
-            >
-              Configurar pacote global
-            </Button>
-          </Box>
-        )}
-      </Box>
-
-      <Box hidden={section !== 'campaigns'}>
-        <Heading as="h2" sx={{ fontSize: 2, mt: 4 }}>
-          Anúncios publicados
-        </Heading>
-        <Text as="p" sx={{ color: 'fg.muted' }}>
-          Aprovação e reprovação de novas campanhas ficam na fila de Aprovações. Aqui só a
-          veiculação do que já foi aprovado.
-        </Text>
-        {data && activeCampaigns.length === 0 && (
-          <Text as="p">Nenhum anúncio contratado nesta página.</Text>
-        )}
-        {activeCampaigns.map((c) => (
-          <Box
-            key={c.ad_id}
-            sx={{
-              border: '1px solid',
-              borderColor: 'border.default',
-              borderRadius: 2,
-              p: 3,
-              my: 2,
-            }}
-          >
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
-              <Heading as="h3" sx={{ fontSize: 2, m: 0 }}>
-                {c.title}
-              </Heading>
-              <Label
-                variant={
-                  c.moderation_state === 'suspended'
-                    ? 'danger'
-                    : c.advertiser_paused
-                      ? 'attention'
-                      : 'success'
+            {p.tariff && (
+              <Button
+                disabled={busy}
+                onClick={() =>
+                  openDialog('price', p, {
+                    price: p.tariff.price || '',
+                    minDays: p.tariff.minDays || '',
+                    maxDays: p.tariff.maxDays || '',
+                    activeFrom: '',
+                  })
                 }
               >
-                {deriveAdStatus(c).label}
-              </Label>
-            </Box>
-            <Text as="p" sx={{ color: 'fg.muted' }}>
-              {c.partner_name}
-              {c.placements?.length > 0 && ` · ${placementsSummary(c.placements)}`}
-            </Text>
-            {c.expires_at && (
-              <Text as="p" sx={{ fontSize: 0, color: 'fg.muted' }}>
-                {commercialDate(c.starts_at)} até {commercialDate(c.expires_at)}
-              </Text>
+                Editar preço
+              </Button>
             )}
-            <Text as="p" sx={{ fontSize: 0, color: 'fg.muted' }}>
-              Pausas utilizadas: {c.pauses_used ?? 0} de 3
-              {c.remaining_seconds != null &&
-                ` · ${Math.ceil(c.remaining_seconds / 86400)} dia(s) restante(s)`}
-            </Text>
-            {c.moderation_state === 'suspended' && (
-              <Text as="p" sx={{ fontSize: 0, color: 'fg.muted' }}>
-                Origem:{' '}
-                {c.suspension_origin === 'pause_limit'
-                  ? 'limite de pausas'
-                  : c.suspension_origin === 'admin'
-                    ? 'administração'
-                    : 'revisão administrativa necessária'}
-                {c.suspension_reason && ` · ${c.suspension_reason}`}
-              </Text>
-            )}
-            {c.media_id && <StorefrontImage id={c.media_id} size={120} />}
-            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, mt: 2 }}>
-              {c.moderation_state === 'suspended' ? (
-                <Button disabled={busy} onClick={() => openDialog('resume', c)}>
-                  Liberar anúncio
-                </Button>
-              ) : (
-                <Button disabled={busy} onClick={() => openDialog('suspend', c)}>
-                  Suspender anúncio
-                </Button>
-              )}
-            </Box>
           </Box>
-        ))}
-        {data?.campaigns.length > 0 && data.campaigns.length % 20 === 0 && (
+        </Box>
+      ))}
+      {data && (
+        <Box sx={{ border: '1px solid', borderColor: 'border.default', borderRadius: 2, p: 3, my: 2 }}>
+          <Heading as="h3" sx={{ fontSize: 2 }}>
+            Posicionamentos do pacote global
+          </Heading>
+          <Text as="p" sx={{ color: 'fg.muted' }}>
+            Mudanças valem só para novas campanhas; contratos já preparados preservam seu conjunto.
+          </Text>
+          <Text as="p">
+            {data.inventory.networkPlacements
+              .map((code) => data.inventory.placements.find((p) => p.code === code)?.name || code)
+              .join(' · ') || 'Nenhum posicionamento selecionado.'}
+          </Text>
           <Button
-            onClick={async () => {
-              try {
-                const more = await getAdvertisingCampaigns(null, data.campaigns.at(-1).ad_id)
-                setData({ ...data, campaigns: [...data.campaigns, ...more] })
-              } catch (e) {
-                setError(commercialError(e))
-              }
-            }}
+            disabled={busy}
+            onClick={() => openDialog('network', null, { codes: data.inventory.networkPlacements })}
           >
-            Carregar mais campanhas
+            Configurar pacote global
           </Button>
-        )}
-
-        <Heading as="h2" sx={{ fontSize: 2, mt: 4 }}>
-          Histórico de operações
-        </Heading>
-        <Button
-          sx={{ my: 3 }}
-          onClick={async () => {
-            try {
-              setOperations(operations ? null : await getAdvertisingOperations())
-            } catch (e) {
-              setError(commercialError(e))
-            }
-          }}
-        >
-          {operations ? 'Ocultar histórico' : 'Ver histórico'}
-        </Button>
-        {operations?.map((o) => (
-          <Box key={o.id} sx={{ p: 2, borderBottom: '1px solid', borderColor: 'border.default' }}>
-            <Text as="p">
-              {OPERATION_LABELS[o.action] || o.action} · {o.reason}
-            </Text>
-            <Text as="p">{o.occurred_at}</Text>
-          </Box>
-        ))}
-        {operations?.length > 0 && operations.length % 30 === 0 && (
-          <Button
-            onClick={async () => {
-              try {
-                setOperations([
-                  ...operations,
-                  ...(await getAdvertisingOperations(operations.at(-1).id)),
-                ])
-              } catch (e) {
-                setError(commercialError(e))
-              }
-            }}
-          >
-            Carregar mais operações
-          </Button>
-        )}
-      </Box>
+        </Box>
+      )}
 
       {dialog && (
         <Dialog
@@ -362,9 +188,7 @@ export default function AdvertisingAdmin() {
               ? `Configurar ${dialog.target.name}`
               : dialog.kind === 'network'
                 ? 'Pacote global'
-                : dialog.kind === 'suspend'
-                  ? 'Suspender anúncio'
-                  : 'Liberar anúncio'
+                : `Editar preço · ${dialog.target.name}`
           }
           onClose={() => {
             if (!busy) setDialog(null)
@@ -414,8 +238,7 @@ export default function AdvertisingAdmin() {
                         {campaign.title} · {campaign.id}
                       </Text>
                     ))}
-                    {dialog.target.activeContracts >
-                      (dialog.target.affectedCampaigns?.length || 0) && (
+                    {dialog.target.activeContracts > (dialog.target.affectedCampaigns?.length || 0) && (
                       <Text as="p">A lista mostra apenas as primeiras 20 campanhas afetadas.</Text>
                     )}
                   </Flash>
@@ -444,19 +267,56 @@ export default function AdvertisingAdmin() {
                   ))}
               </>
             )}
-            {(dialog.kind === 'suspend' || dialog.kind === 'resume') && (
-              <Text as="p">
-                {dialog.target.title} · {dialog.target.partner_name}
-              </Text>
+            {dialog.kind === 'price' && (
+              <>
+                <Text as="p" sx={{ color: 'fg.muted', mb: 2 }}>
+                  Revisão vigente: {dialog.target.tariff.revision}. Publicar um novo preço nunca
+                  altera contratos já confirmados.
+                </Text>
+                <FormControl sx={{ mb: 2 }} disabled={busy}>
+                  <FormControl.Label>Preço por dia (EvoCash)</FormControl.Label>
+                  <TextInput
+                    block
+                    inputMode="numeric"
+                    value={form.price ?? ''}
+                    onChange={(e) => setForm({ ...form, price: e.target.value })}
+                  />
+                </FormControl>
+                <Box sx={{ display: 'flex', gap: 2 }}>
+                  <FormControl sx={{ mb: 2, flex: 1 }} disabled={busy}>
+                    <FormControl.Label>Dias mínimos</FormControl.Label>
+                    <TextInput
+                      block
+                      inputMode="numeric"
+                      value={form.minDays ?? ''}
+                      onChange={(e) => setForm({ ...form, minDays: e.target.value })}
+                    />
+                  </FormControl>
+                  <FormControl sx={{ mb: 2, flex: 1 }} disabled={busy}>
+                    <FormControl.Label>Dias máximos</FormControl.Label>
+                    <TextInput
+                      block
+                      inputMode="numeric"
+                      value={form.maxDays ?? ''}
+                      onChange={(e) => setForm({ ...form, maxDays: e.target.value })}
+                    />
+                  </FormControl>
+                </Box>
+                <FormControl sx={{ mb: 2 }} disabled={busy}>
+                  <FormControl.Label>Vigente a partir de (opcional)</FormControl.Label>
+                  <TextInput
+                    block
+                    type="datetime-local"
+                    value={form.activeFrom ?? ''}
+                    onChange={(e) => setForm({ ...form, activeFrom: e.target.value })}
+                  />
+                  <FormControl.Caption>Em branco, passa a valer imediatamente.</FormControl.Caption>
+                </FormControl>
+              </>
             )}
             <FormControl sx={{ mt: 2 }} required disabled={busy}>
               <FormControl.Label>Justificativa da operação</FormControl.Label>
-              <TextInput
-                block
-                maxLength={500}
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-              />
+              <TextInput block maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
             </FormControl>
             <FormControl sx={{ mt: 2 }} required disabled={busy}>
               <FormControl.Label>Confirme sua senha</FormControl.Label>
@@ -485,25 +345,26 @@ export default function AdvertisingAdmin() {
                   reason.trim().length < 5 ||
                   !password ||
                   !captchaVerified ||
-                  (dialog.kind === 'placement' && !/^(0|[1-9][0-9]?|100)$/.test(form.capacity))
+                  (dialog.kind === 'placement' && !/^(0|[1-9][0-9]?|100)$/.test(form.capacity)) ||
+                  priceInvalid
                 }
                 onClick={() =>
                   confirm(() => {
                     if (dialog.kind === 'placement')
                       return configureAdvertisingPlacement(dialog.target, { ...form, reason })
                     if (dialog.kind === 'network')
-                      return setAdvertisingNetwork(
-                        form.codes || [],
-                        data.inventory.networkRevision,
-                        reason
-                      )
-                    if (dialog.kind === 'suspend')
-                      return adminSuspendAdvertisingCampaign(dialog.target.ad_id, reason)
-                    return resumeAdvertisingCampaign(
-                      dialog.target.ad_id,
-                      dialog.target.approved_version,
-                      reason
-                    )
+                      return setAdvertisingNetwork(form.codes || [], data.inventory.networkRevision, reason)
+                    return publishCommercialPrice({
+                      code: dialog.target.tariff.code,
+                      revision: dialog.target.tariff.revision,
+                      price: form.price,
+                      minDays: form.minDays,
+                      maxDays: form.maxDays,
+                      activeFrom: form.activeFrom ? new Date(form.activeFrom).toISOString() : null,
+                      requestId: dialog.requestId,
+                      reason,
+                      confirm: true,
+                    })
                   })
                 }
               >

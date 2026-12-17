@@ -18,6 +18,7 @@ const STUBS = {
     export const getAdvertisingCampaigns = (accountId, after = null, status = null) =>
       globalThis.__acGetCampaigns(accountId, after, status)
     export const getAdvertisingCampaignsSummary = (accountId) => globalThis.__acGetSummary(accountId)
+    export const getAdvertisingCampaignById = (accountId, adId) => globalThis.__acGetCampaignById(accountId, adId)
   `,
   AdStatusCard: `export default function AdStatusCard({ campaign, onManage }) {
     return <div>{campaign.title}<button onClick={() => onManage(campaign)}>Gerenciar {campaign.title}</button></div>
@@ -130,35 +131,44 @@ function ad(id, title) {
   return { ad_id: id, title, version: 1, moderation_state: 'approved' }
 }
 
+// Salvo default: a maioria dos testes não se importa com a busca por id em si, só com o
+// efeito dela (chegar direto na página de gerenciamento). Deriva da lista já configurada por
+// cada teste em vez de duplicar fixtures -- quem precisa testar a busca por id isoladamente
+// sobrescreve este global.
+globalThis.__acGetCampaignById = (accountId, adId) =>
+  Promise.resolve(globalThis.__acGetCampaigns(accountId)).then((rows) => rows.find((r) => r.ad_id === adId) || null)
+
 test('carrega sem filtro (p_status null) e mostra o resumo real', async () => {
   const calls = []
   globalThis.__acGetCampaigns = (accountId, after, status) => {
     calls.push({ accountId, after, status })
     return Promise.resolve([ad('ad-1', 'Campanha 1')])
   }
-  globalThis.__acGetSummary = () => Promise.resolve({ total: 5, live: 2, submitted: 1 })
+  globalThis.__acGetSummary = () => Promise.resolve({ total: 5, live: 2, pending: 1 })
 
   const page = mount({ accountId: 'acc-1', accountName: 'Marca' })
   await tick()
   assert.deepEqual(calls, [{ accountId: 'acc-1', after: null, status: null }])
-  assert.match(page.text(), /Total: 5 · Ativos: 2 · Em análise: 1/)
+  assert.match(page.text(), /Total: 5 · Ativos: 2 · Pendências: 1/)
   assert.match(page.text(), /Campanha 1/)
   page.unmount()
 })
 
-test('link direto encontra anúncio após a primeira página de 20 resultados', async () => {
-  const all = Array.from({ length: 40 }, (_, i) => ad(`ad-${String(40 - i).padStart(2, '0')}`, `Campanha ${40 - i}`))
-  const cursors = []
-  globalThis.__acGetCampaigns = (_accountId, after) => {
-    cursors.push(after)
-    return Promise.resolve(all.filter((row) => !after || row.ad_id < after).slice(0, 20))
+test('link direto usa a busca por id direta (p_ad_id), nunca uma varredura paginada', async () => {
+  globalThis.__acGetCampaigns = () => Promise.resolve([ad('ad-01', 'Campanha 1')])
+  globalThis.__acGetSummary = () => Promise.resolve({ total: 1, live: 0, pending: 1 })
+  const byIdCalls = []
+  const defaultGetById = globalThis.__acGetCampaignById
+  globalThis.__acGetCampaignById = (accountId, adId) => {
+    byIdCalls.push({ accountId, adId })
+    return defaultGetById(accountId, adId)
   }
-  globalThis.__acGetSummary = () => Promise.resolve({ total: 40, live: 0, submitted: 0 })
 
   const page = mount({ accountId: 'acc-40', accountName: 'Marca' }, '/meus-anuncios?adId=ad-01')
   await tick()
   assert.match(page.text(), /Gerenciando Campanha 1/)
-  assert.ok(cursors.includes('ad-21'))
+  assert.deepEqual(byIdCalls, [{ accountId: 'acc-40', adId: 'ad-01' }])
+  globalThis.__acGetCampaignById = defaultGetById
   page.unmount()
 })
 
@@ -169,7 +179,7 @@ test('clicar em um filtro primário refaz a busca com p_status e substitui a lis
     if (status === 'live') return Promise.resolve([ad('ad-live-1', 'Ativa 1')])
     return Promise.resolve([ad('ad-1', 'Campanha 1'), ad('ad-2', 'Campanha 2')])
   }
-  globalThis.__acGetSummary = () => Promise.resolve({ total: 2, live: 1, submitted: 0 })
+  globalThis.__acGetSummary = () => Promise.resolve({ total: 2, live: 1, pending: 0 })
 
   const page = mount({ accountId: 'acc-2', accountName: 'Marca' })
   await tick()
@@ -190,7 +200,7 @@ test('filtro complementar busca por uma situação fora das quatro primárias', 
     calls.push(status)
     return Promise.resolve(status === 'paused' ? [ad('ad-paused-1', 'Pausada 1')] : [])
   }
-  globalThis.__acGetSummary = () => Promise.resolve({ total: 1, live: 0, submitted: 0 })
+  globalThis.__acGetSummary = () => Promise.resolve({ total: 1, live: 0, pending: 0 })
 
   const page = mount({ accountId: 'acc-3', accountName: 'Marca' })
   await tick()
@@ -203,7 +213,7 @@ test('filtro complementar busca por uma situação fora das quatro primárias', 
 
 test('sem nenhum anúncio na conta mostra a mensagem de primeiro uso; filtrado e vazio mostra outra mensagem', async () => {
   globalThis.__acGetCampaigns = () => Promise.resolve([])
-  globalThis.__acGetSummary = () => Promise.resolve({ total: 0, live: 0, submitted: 0 })
+  globalThis.__acGetSummary = () => Promise.resolve({ total: 0, live: 0, pending: 0 })
   const page = mount({ accountId: 'acc-4', accountName: 'Marca' })
   await tick()
   assert.match(page.text(), /Você ainda não criou nenhum anúncio/)
@@ -226,7 +236,7 @@ test('um resumo indisponível nunca impede ver a listagem real', async () => {
 test('clicar em "Gerenciar" abre a página de gerenciamento do anúncio certo, sem perder a conta na URL', async () => {
   globalThis.__acGetCampaigns = () =>
     Promise.resolve([ad('ad-1', 'Campanha 1'), ad('ad-2', 'Campanha 2')])
-  globalThis.__acGetSummary = () => Promise.resolve({ total: 2, live: 0, submitted: 0 })
+  globalThis.__acGetSummary = () => Promise.resolve({ total: 2, live: 0, pending: 0 })
   const page = mount({ accountId: 'acc-7', accountName: 'Marca' }, '/meus-anuncios?accountId=acc-7')
   await tick()
   page.clickButton('Gerenciar Campanha 2')
@@ -240,7 +250,7 @@ test('clicar em "Gerenciar" abre a página de gerenciamento do anúncio certo, s
 test('abrir diretamente com ?adId= na URL já mostra a página de gerenciamento (link direto/retomar)', async () => {
   globalThis.__acGetCampaigns = () =>
     Promise.resolve([ad('ad-1', 'Campanha 1'), ad('ad-2', 'Campanha 2')])
-  globalThis.__acGetSummary = () => Promise.resolve({ total: 2, live: 0, submitted: 0 })
+  globalThis.__acGetSummary = () => Promise.resolve({ total: 2, live: 0, pending: 0 })
   const page = mount({ accountId: 'acc-8', accountName: 'Marca' }, '/meus-anuncios?accountId=acc-8&adId=ad-2')
   await tick()
   assert.match(page.text(), /Gerenciando Campanha 2/)
@@ -249,7 +259,7 @@ test('abrir diretamente com ?adId= na URL já mostra a página de gerenciamento 
 
 test('"Voltar" na página de gerenciamento limpa adId e volta pra listagem', async () => {
   globalThis.__acGetCampaigns = () => Promise.resolve([ad('ad-1', 'Campanha 1')])
-  globalThis.__acGetSummary = () => Promise.resolve({ total: 1, live: 0, submitted: 0 })
+  globalThis.__acGetSummary = () => Promise.resolve({ total: 1, live: 0, pending: 0 })
   const page = mount({ accountId: 'acc-9', accountName: 'Marca' }, '/meus-anuncios?accountId=acc-9&adId=ad-1')
   await tick()
   assert.match(page.text(), /Gerenciando/)
@@ -262,7 +272,7 @@ test('"Voltar" na página de gerenciamento limpa adId e volta pra listagem', asy
 
 test('"Ver resultados" dentro do gerenciamento muda para a aba de resultados mantendo o adId', async () => {
   globalThis.__acGetCampaigns = () => Promise.resolve([ad('ad-1', 'Campanha 1')])
-  globalThis.__acGetSummary = () => Promise.resolve({ total: 1, live: 0, submitted: 0 })
+  globalThis.__acGetSummary = () => Promise.resolve({ total: 1, live: 0, pending: 0 })
   const page = mount({ accountId: 'acc-10', accountName: 'Marca' }, '/meus-anuncios?accountId=acc-10&adId=ad-1')
   await tick()
   page.clickButton('Ver resultados')
@@ -274,7 +284,7 @@ test('"Ver resultados" dentro do gerenciamento muda para a aba de resultados man
 
 test('um adId sem acesso/inexistente mostra erro, não a tela em branco ou a listagem errada', async () => {
   globalThis.__acGetCampaigns = () => Promise.resolve([ad('ad-1', 'Campanha 1')])
-  globalThis.__acGetSummary = () => Promise.resolve({ total: 1, live: 0, submitted: 0 })
+  globalThis.__acGetSummary = () => Promise.resolve({ total: 1, live: 0, pending: 0 })
   const page = mount({ accountId: 'acc-11', accountName: 'Marca' }, '/meus-anuncios?accountId=acc-11&adId=ad-nao-existe')
   await tick()
   assert.match(page.text(), /não encontrado/)
@@ -288,7 +298,7 @@ test('"Carregar mais" usa o cursor real e preserva o filtro ativo', async () => 
     if (after) return Promise.resolve([ad('ad-21', 'Campanha 21')])
     return Promise.resolve(Array.from({ length: 20 }, (_, i) => ad('ad-' + i, 'Campanha ' + i)))
   }
-  globalThis.__acGetSummary = () => Promise.resolve({ total: 21, live: 21, submitted: 0 })
+  globalThis.__acGetSummary = () => Promise.resolve({ total: 21, live: 21, pending: 0 })
   const page = mount({ accountId: 'acc-6', accountName: 'Marca' })
   await tick()
   page.clickButton('Ativos')
