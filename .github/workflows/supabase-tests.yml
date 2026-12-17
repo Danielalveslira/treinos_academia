@@ -74,12 +74,18 @@ jobs:
           fi
           node -e 'const fs=require("node:fs"); const p=JSON.parse(fs.readFileSync("/tmp/ci-plan.json","utf8")); if(p.head_sha!==process.env.CI_HEAD_SHA) throw Error("CI_PLAN_HEAD_MISMATCH"); fs.appendFileSync(process.env.GITHUB_OUTPUT, `plan=${JSON.stringify(p)}\nrun_js=${p.run_js}\nrun_sql=${p.run_sql}\nrun_finance=${p.run_finance}\nbrowser_base=${p.browser_base}\nbrowser_catalog=${p.browser_catalog}\nbrowser_full=${p.browser_full}\ndraft=${p.draft}\n`)'
 
-  js:
+  # Divide o antigo job "js" monolítico em 4 jobs independentes: uma falha transitória num
+  # smoke de navegador não obriga a reexecutar lint/build/unit nem os outros grupos de
+  # navegador -- o botão "Re-run failed jobs" do próprio GitHub já reexecuta só o(s) job(s)
+  # que falharam quando o commit não muda. "js" continua existindo como um agregador barato
+  # (abaixo) só para preservar o nome do required status check já configurado na proteção da
+  # `main`/usado por finance-quality -- nenhum dos dois precisa saber que foi dividido.
+  js-unit:
+    name: js-unit
     needs: scope
     if: needs.scope.outputs.run_js == 'true' && needs.scope.outputs.draft != 'true'
-
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -102,50 +108,151 @@ jobs:
           VITE_SUPABASE_URL: https://header-smoke.invalid
           VITE_SUPABASE_ANON_KEY: header-smoke-public-key
       - run: npm run budget
+      - run: node scripts/release/scan-secrets.mjs --dist
+
+  # workout-sheets, home V4 e o cold start offline: as 3 suítes mais frequentemente exercitadas
+  # (qualquer PR que toque fichas/treino/catálogo já liga "browser_base" -- ver plan.mjs).
+  js-browser-base:
+    name: js-browser-base
+    needs: scope
+    if: needs.scope.outputs.run_js == 'true' && needs.scope.outputs.browser_base == 'true' && needs.scope.outputs.draft != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
       - name: Cache Playwright browser binary
-        if: needs.scope.outputs.browser_base == 'true'
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-browsers-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Install isolated browser
-        if: needs.scope.outputs.browser_base == 'true'
         run: node node_modules/playwright-core/cli.js install --with-deps chromium-headless-shell
-      - name: Direct post boost modal and responsive contract review
-        if: needs.scope.outputs.browser_full == 'true'
-        run: node scripts/post-boost-browser-smoke.mjs
-      - name: Public and auth headers at mobile and desktop widths
-        if: needs.scope.outputs.browser_full == 'true'
-        run: node scripts/public-auth-header-smoke.mjs
       - name: Workout sheets mobile, execution and conflict smoke
-        if: needs.scope.outputs.browser_base == 'true'
         run: node scripts/workout-sheets-browser-smoke.mjs
-      - name: Community cover crop and responsive layout smoke
-        if: needs.scope.outputs.browser_full == 'true'
-        run: node scripts/community-cover-layout-smoke.mjs
       - name: Sheet entry redirects and exercise selection intent
-        if: needs.scope.outputs.browser_base == 'true'
         run: node scripts/workout-sheets-browser-smoke.mjs --entries
       - name: Home V4 recommendation, completion, cache, photos and responsive themes
-        if: needs.scope.outputs.browser_base == 'true'
         run: node scripts/home-v2-browser-smoke.mjs
-      - if: needs.scope.outputs.browser_full == 'true'
-        run: node scripts/ad-metrics-browser-smoke.mjs
+      - name: Offline cold start and synchronization regression
+        run: node scripts/offline-browser-smoke.mjs
+
+  # O catálogo próprio de exercícios é a única área com sua própria suíte isolada (ver plan.mjs):
+  # quem não mexe nela nunca paga o custo de instalar um segundo navegador à toa.
+  js-browser-catalog:
+    name: js-browser-catalog
+    needs: scope
+    if: needs.scope.outputs.run_js == 'true' && needs.scope.outputs.browser_catalog == 'true' && needs.scope.outputs.draft != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Cache Playwright browser binary
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Install isolated browser
+        run: node node_modules/playwright-core/cli.js install --with-deps chromium-headless-shell
+      - run: node scripts/phase3-exercises-browser-smoke.mjs
+
+  # O restante das telas (publicidade, comercial, vitrine, público+auth, boost): só liga pra
+  # quem mexe nessas áreas ou em algo compartilhado (ver plan.mjs) -- o grupo mais raramente
+  # necessário, então o mais raramente bloqueante quando um deles fica instável.
+  js-browser-full:
+    name: js-browser-full
+    needs: scope
+    if: needs.scope.outputs.run_js == 'true' && needs.scope.outputs.browser_full == 'true' && needs.scope.outputs.draft != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Cache Playwright browser binary
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Install isolated browser
+        run: node node_modules/playwright-core/cli.js install --with-deps chromium-headless-shell
+      - name: Direct post boost modal and responsive contract review
+        run: node scripts/post-boost-browser-smoke.mjs
+      # Só este smoke serve a partir de dist/ (ver public-auth-header-smoke.mjs); os demais
+      # desta suíte montam seu próprio canário isolado via esbuild, sem depender do build real.
+      - run: npm run build
+        env:
+          VITE_SUPABASE_URL: https://header-smoke.invalid
+          VITE_SUPABASE_ANON_KEY: header-smoke-public-key
+      - name: Public and auth headers at mobile and desktop widths
+        run: node scripts/public-auth-header-smoke.mjs
+      - name: Community cover crop and responsive layout smoke
+        run: node scripts/community-cover-layout-smoke.mjs
+      - run: node scripts/ad-metrics-browser-smoke.mjs
       - name: Ads UX card list and 3-step creation wizard, mobile/desktop and themes
-        if: needs.scope.outputs.browser_full == 'true'
         run: node scripts/ads-ux-browser-smoke.mjs
       - name: Storefront/products UX card list, BRL price form and Meu negócio navigation
-        if: needs.scope.outputs.browser_full == 'true'
         run: node scripts/storefront-products-ux-browser-smoke.mjs
       - name: Central comercial 4-area navigation, overflow menu and scroll reset across widths
-        if: needs.scope.outputs.browser_full == 'true'
         run: node scripts/commercial-central-nav-browser-smoke.mjs
-      - if: needs.scope.outputs.browser_catalog == 'true'
-        run: node scripts/phase3-exercises-browser-smoke.mjs
-      - name: Offline cold start and synchronization regression
-        if: needs.scope.outputs.browser_base == 'true'
-        run: node scripts/offline-browser-smoke.mjs
-      - run: node scripts/release/scan-secrets.mjs --dist
+
+  # Agregador barato: preserva o nome "js" (required status check / finance-quality) sem
+  # precisar saber que o trabalho real está em 4 jobs. Lógica testada em scripts/ci/js-gate.mjs.
+  js:
+    needs: [scope, js-unit, js-browser-base, js-browser-catalog, js-browser-full]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+      - name: Check the 4 js-* jobs against the trusted plan
+        env:
+          CI_PLAN_JSON: ${{ needs.scope.outputs.plan }}
+          CI_JS_UNIT_RESULT: ${{ needs.js-unit.result }}
+          CI_JS_BROWSER_BASE_RESULT: ${{ needs.js-browser-base.result }}
+          CI_JS_BROWSER_CATALOG_RESULT: ${{ needs.js-browser-catalog.result }}
+          CI_JS_BROWSER_FULL_RESULT: ${{ needs.js-browser-full.result }}
+          CI_BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if git cat-file -e "$CI_BASE_SHA:scripts/ci/js-gate.mjs"; then
+            git show "$CI_BASE_SHA:scripts/ci/js-gate.mjs" > /tmp/js-gate.mjs
+            node /tmp/js-gate.mjs
+          else
+            node -e '
+              const plan = JSON.parse(process.env.CI_PLAN_JSON)
+              const need = (flag) => (flag && !plan.draft ? "success" : "skipped")
+              const checks = {
+                "js-unit": [process.env.CI_JS_UNIT_RESULT, need(plan.run_js)],
+                "js-browser-base": [process.env.CI_JS_BROWSER_BASE_RESULT, need(plan.run_js && plan.browser_base)],
+                "js-browser-catalog": [process.env.CI_JS_BROWSER_CATALOG_RESULT, need(plan.run_js && plan.browser_catalog)],
+                "js-browser-full": [process.env.CI_JS_BROWSER_FULL_RESULT, need(plan.run_js && plan.browser_full)],
+              }
+              for (const [name, [actual, expected]] of Object.entries(checks))
+                if (actual !== expected) throw new Error(`CI_JOB_${name}_${expected}_${actual}`)
+            '
+          fi
 
   sql:
     needs: scope
