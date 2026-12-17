@@ -19,7 +19,7 @@ window.__sfCalls = []
 const track = (name, args) => window.__sfCalls.push({ name, args })
 let seq = 0
 const store = new Map()
-const limits = { maxProducts: 20, maxStorefronts: 5, revision: '1' }
+const limits = { maxProducts: 20, maxStorefronts: 20, revision: '1' }
 const ISO = (daysFromNow) => new Date(Date.now() + daysFromNow * 86400000).toISOString()
 
 function seed(row) {
@@ -47,10 +47,19 @@ seed({ id: 'sf-archived', name: 'Arquivada antiga', draftState: 'archived', edit
 async function listStorefronts(admin, before) {
   track('list_managed_storefronts', { admin, before })
   if (admin && new URLSearchParams(location.search).has('forbid')) throw Error('APP_ACCESS_DENIED')
+  const params = new URLSearchParams(location.search)
+  // usedStorefronts is the owner's real total (every row counts, same as create_product_storefront's
+  // own check), never the length of this fixture's single in-memory page.
+  const used = store.size
+  const effectiveLimits = params.has('storefrontLimitUnset')
+    ? { ...limits, maxStorefronts: null, usedStorefronts: used }
+    : params.has('storefrontLimitReached')
+      ? { ...limits, maxStorefronts: used, usedStorefronts: used }
+      : { ...limits, usedStorefronts: used }
   return {
     items: [...store.values()],
     nextCursor: null,
-    limits: { ...limits },
+    limits: effectiveLimits,
     price: { salesEnabled: !new URLSearchParams(location.search).has('salesOff'), price: '7', minDays: 1, maxDays: 30 },
   }
 }
@@ -134,7 +143,12 @@ async function confirmCommercialOrderWithTerms(orderId, terms) {
 
 await build({
   stdin: {
-    contents: `import '@primer/primitives/dist/css/functional/themes/light.css';import '@primer/primitives/dist/css/functional/themes/dark.css';import './src/styles/app.css';import './src/styles/navigation.css';import {ThemeSync} from './src/components/ThemeSync.jsx';import React from 'react';import{createRoot}from'react-dom/client';import{MemoryRouter}from'react-router-dom';import{ThemeProvider,BaseStyles}from'@primer/react';import StorefrontManager from './src/components/StorefrontManager.jsx';const q=new URLSearchParams(location.search);createRoot(document.getElementById('root')).render(<ThemeProvider colorMode={q.get('theme')==='dark'?'night':'day'} dayScheme='light' nightScheme='dark'><BaseStyles><ThemeSync/><div className="app-shell"><main className="main-content"><MemoryRouter initialEntries={['/vitrine/gerenciar']}><StorefrontManager admin={q.has('admin')}/></MemoryRouter></main></div></BaseStyles></ThemeProvider>)`,
+    // O cabeçalho e a navegação inferior abaixo são a MESMA marcação/classes reais de
+    // Layout.jsx (app-header > header-top, nav.desktop-nav/mobile-nav), só sem os hooks de
+    // sessão/offline/sync que Layout usa -- o que decide se um Dialog nasce encoberto é a
+    // estrutura CSS (sticky/fixed + z-index via navigation.css), não esses hooks. Sem isso
+    // aqui, este smoke aprovaria um modal que a aplicação real esconde atrás do cabeçalho.
+    contents: `import '@primer/primitives/dist/css/functional/themes/light.css';import '@primer/primitives/dist/css/functional/themes/dark.css';import './src/styles/app.css';import './src/styles/navigation.css';import {ThemeSync} from './src/components/ThemeSync.jsx';import React from 'react';import{createRoot}from'react-dom/client';import{MemoryRouter}from'react-router-dom';import{ThemeProvider,BaseStyles}from'@primer/react';import StorefrontManager from './src/components/StorefrontManager.jsx';const q=new URLSearchParams(location.search);createRoot(document.getElementById('root')).render(<ThemeProvider colorMode={q.get('theme')==='dark'?'night':'day'} dayScheme='light' nightScheme='dark'><BaseStyles><ThemeSync/><div className="app-shell"><header className="app-header"><div className="header-top"><a className="brand" aria-label="Evolutus"><span className="brand-mark" /><span>Evolutus</span></a><nav className="desktop-nav" aria-label="Navegação principal"><a className="nav-link" href="#">Início</a><a className="nav-link" href="#">Fichas</a></nav><div className="header-actions"><button type="button">Conta</button></div></div></header><main className="main-content"><MemoryRouter initialEntries={['/vitrine/gerenciar']}><StorefrontManager admin={q.has('admin')}/></MemoryRouter></main><nav className="mobile-nav" aria-label="Navegação principal mobile"><a className="nav-link" href="#">Início</a><a className="nav-link" href="#">Fichas</a></nav></div></BaseStyles></ThemeProvider>)`,
     resolveDir: root,
     loader: 'jsx',
   },
@@ -246,6 +260,44 @@ try {
       await context.close()
       results.push({ width, theme, passed: true })
     }
+
+  // 320x568 (iPhone SE, o menor viewport comum) com o cabeçalho/nav REAIS montados acima: título
+  // e botão Fechar do Dialog não podem ficar atrás do cabeçalho. A causa raiz é estrutural
+  // (ver navigation.css): #__primerPortalRoot__ -- o nó para onde TODO Dialog/Overlay do Primer
+  // é portaleado -- precisa ficar numa camada acima de .app-header/.mobile-nav, não abaixo.
+  {
+    const context = await browser.newContext({ viewport: { width: 320, height: 568 } })
+    const page = await context.newPage()
+    await page.goto(origin + '/')
+    await page.getByRole('button', { name: 'Criar vitrine', exact: true }).waitFor()
+    const card = page.getByTestId('storefront-card-sf-live')
+    await card.getByRole('button', { name: 'Ver detalhes', exact: true }).click()
+    await card.getByRole('button', { name: 'Editar vitrine', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    const title = dialog.getByText('Editar vitrine', { exact: true })
+    const closeButton = dialog.getByRole('button', { name: 'Close', exact: true })
+    await title.waitFor()
+    await closeButton.waitFor()
+    // #__primerPortalRoot__ only exists once a Primer Dialog/Overlay has actually portaled
+    // something, hence the check runs here, with the dialog open, not before.
+    const [portalRootZ, headerZ, mobileNavZ] = await page.evaluate(() => [
+      getComputedStyle(document.getElementById('__primerPortalRoot__')).zIndex,
+      getComputedStyle(document.querySelector('.app-header')).zIndex,
+      getComputedStyle(document.querySelector('.mobile-nav')).zIndex,
+    ])
+    assert.ok(
+      Number(portalRootZ) > Number(headerZ) && Number(portalRootZ) > Number(mobileNavZ),
+      `Primer's shared portal root (z-index ${portalRootZ}) must stack above the fixed header (${headerZ}) and bottom nav (${mobileNavZ}), or every Dialog/Overlay in the app renders behind them`
+    )
+    // Playwright's own actionability check IS the hit-test: a real click fails (actionability
+    // timeout) if any other element -- the header included -- intercepts the pointer at the
+    // button's actual on-screen position, so a successful click proves it is genuinely reachable,
+    // not merely present in the DOM with a plausible bounding box.
+    await closeButton.click({ timeout: 5000 })
+    await dialog.waitFor({ state: 'hidden' })
+    results.push({ dialogNeverHiddenBehindHeaderAt320x568: true, passed: true })
+    await context.close()
+  }
 
   // "Ver minha vitrine" on a published storefront is a real, valid public link.
   {
@@ -425,6 +477,40 @@ try {
     results.push({ adminPermissionDenied: true, passed: true })
     await context.close()
   }
+
+  // "Criar vitrine" must never be a disabled button with no explanation: loading / limit
+  // unconfigured / limit reached / available are distinct, visible states (OwnerStorefrontView).
+  {
+    const context = await browser.newContext({ viewport: { width: 390, height: 900 } })
+    const page = await context.newPage()
+    await page.goto(origin + '/?storefrontLimitUnset=1')
+    const createButton = page.getByRole('button', { name: 'Criar vitrine', exact: true })
+    await createButton.waitFor()
+    await page.getByText('Criação de vitrine temporariamente indisponível', { exact: false }).waitFor()
+    assert.equal(await createButton.isDisabled(), true)
+    await context.close()
+  }
+  {
+    const context = await browser.newContext({ viewport: { width: 390, height: 900 } })
+    const page = await context.newPage()
+    await page.goto(origin + '/?storefrontLimitReached=1')
+    const createButton = page.getByRole('button', { name: 'Criar vitrine', exact: true })
+    await createButton.waitFor()
+    await page.getByText(/^Limite de \d+ vitrines? por proprietário atingido\.$/).waitFor()
+    assert.equal(await createButton.isDisabled(), true)
+    await context.close()
+  }
+  {
+    const context = await browser.newContext({ viewport: { width: 390, height: 900 } })
+    const page = await context.newPage()
+    await page.goto(origin + '/')
+    const createButton = page.getByRole('button', { name: 'Criar vitrine', exact: true })
+    await createButton.waitFor()
+    await page.getByText(/^\d+ de \d+ vitrines? usadas?\.$/).waitFor()
+    assert.equal(await createButton.isDisabled(), false)
+    await context.close()
+  }
+  results.push({ storefrontCreationLimitStatesAreExplicit: true, passed: true })
 
   await writeFile(join(tmpdir(), 'storefront-ux-browser-results.json'), JSON.stringify(results, null, 2))
   console.log(JSON.stringify(results))

@@ -3595,6 +3595,12 @@ body:has(.pwa-offline) .app-shell {
 
 /* Keep desktop composition while giving mobile media and activity independent boxes. */
 :root {
+  /* Camada compartilhada de overlay: cabeçalho/navegação (navigation.css) ficam abaixo disso;
+     Dialog/Overlay/Tooltip/SelectPanel do Primer (via #__primerPortalRoot__, ver navigation.css)
+     e o ModalSheet (.modal-sheet-backdrop, mais abaixo) ficam no mesmo nível -- um só lugar para
+     declarar "acima de tudo", em vez de abaixar z-index de header/nav tela por tela. */
+  --zindex-app-header: 20;
+  --zindex-overlay: 1300;
   --fitness-photo-bg: #101410;
   --fitness-photo-ink: var(--fgColor-onEmphasis, #fff);
   --fitness-photo-muted: #c8cfc5;
@@ -6245,7 +6251,7 @@ button.activity-day:focus-visible { z-index: 1; outline: 2px solid var(--fgColor
 .modal-sheet-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1300;
+  z-index: var(--zindex-overlay, 1300);
   display: flex;
   background: var(--overlay-backdrop-bgColor, rgb(1 4 9 / 60%));
 }

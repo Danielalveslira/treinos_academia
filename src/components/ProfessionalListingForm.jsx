@@ -8,6 +8,7 @@ import {
   Checkbox,
   Text,
 } from '@primer/react'
+import { useState } from 'react'
 import {
   CATEGORY_OPTIONS,
   MODALITY_OPTIONS,
@@ -15,6 +16,16 @@ import {
   BRAZIL_STATES,
 } from '../constants/professionalListingTaxonomy'
 import StorefrontImage from './StorefrontImage'
+import { CONTACT_NORMALIZERS } from '../utils/publicContacts'
+
+const CONTACT_FIELDS = [
+  { key: 'whatsapp', label: 'WhatsApp', placeholder: '(11) 91234-5678', caption: 'DDD + número, com ou sem +55. Vira um link wa.me.' },
+  { key: 'instagram', label: 'Instagram', placeholder: '@seuusuario', caption: 'Usuário com ou sem @, ou o link do perfil.' },
+  { key: 'facebook', label: 'Facebook', placeholder: 'facebook.com/suapagina', caption: 'Link da página ou perfil comercial.' },
+  { key: 'website', label: 'Site', placeholder: 'https://seusite.com.br', caption: 'Link HTTPS do seu site.' },
+  { key: 'email', label: 'E-mail comercial', placeholder: 'contato@seusite.com.br', caption: 'Endereço de e-mail para contato público.' },
+]
+
 export default function ProfessionalListingForm({
   form,
   onChange,
@@ -24,6 +35,16 @@ export default function ProfessionalListingForm({
   communities = [],
 }) {
   const field = (key, value) => onChange({ ...form, [key]: value })
+  // Erro só aparece depois que a pessoa sai do campo com algo digitado -- nunca para um campo
+  // vazio (todos os canais são opcionais) nem antes da primeira interação.
+  const [contactErrors, setContactErrors] = useState({})
+  const validateContactOnBlur = (key, rawValue) => {
+    if (!rawValue.trim()) {
+      setContactErrors((prev) => ({ ...prev, [key]: false }))
+      return
+    }
+    setContactErrors((prev) => ({ ...prev, [key]: !CONTACT_NORMALIZERS[key](rawValue) }))
+  }
   return (
     <Box as="form" onSubmit={onSubmit} sx={{ display: 'grid', gap: 3, minWidth: 0 }}>
       <FormControl disabled={busy}>
@@ -147,24 +168,28 @@ export default function ProfessionalListingForm({
           </FormControl>
         </>
       )}
-      {['whatsapp', 'instagram', 'website'].map((key) => (
-        <FormControl disabled={busy} key={key}>
-          <FormControl.Label>
-            {key === 'website'
-              ? 'Site público'
-              : key === 'whatsapp'
-                ? 'WhatsApp público'
-                : 'Instagram público'}
-          </FormControl.Label>
+      {CONTACT_FIELDS.map(({ key, label, placeholder, caption }) => (
+        <FormControl disabled={busy} key={key} validationStatus={contactErrors[key] ? 'error' : undefined}>
+          <FormControl.Label>{label}</FormControl.Label>
           <TextInput
             block
-            type="url"
+            type={key === 'email' ? 'email' : 'text'}
+            placeholder={placeholder}
             value={form.contacts?.[key] || ''}
-            onChange={(e) => field('contacts', { ...form.contacts, [key]: e.target.value })}
+            onChange={(e) => {
+              field('contacts', { ...form.contacts, [key]: e.target.value })
+              if (contactErrors[key]) setContactErrors((prev) => ({ ...prev, [key]: false }))
+            }}
+            onBlur={(e) => validateContactOnBlur(key, e.target.value)}
           />
           <FormControl.Caption>
-            Link HTTPS. Este contato será público após aprovação.
+            {caption} Opcional; se preenchido, fica público após aprovação.
           </FormControl.Caption>
+          {contactErrors[key] && (
+            <FormControl.Validation variant="error">
+              Não reconhecemos este {label.toLowerCase()}. Confira o formato.
+            </FormControl.Validation>
+          )}
         </FormControl>
       ))}
       <FormControl disabled={busy}>

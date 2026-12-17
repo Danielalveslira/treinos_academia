@@ -150,4 +150,38 @@ reset role;
 select ok(not has_function_privilege('authenticated','public.finalize_professional_listing_publish(uuid,text,text,uuid)','execute'),'retired finalizer cannot publish even through direct RPC');
 select ok(not has_function_privilege('anon','private.listing_record(uuid)','execute'),'private snapshot serializer has no public execution');
 select ok(not has_table_privilege('authenticated','public.storefront_media','update'),'clients cannot attest or delete media directly');
+-- Facebook/e-mail contacts (20261223000014): isolated on a fresh owner/listing so it never
+-- disturbs the revision numbering the rest of this file depends on.
+select pg_temp.pro_user(3);set local role authenticated;
+insert into pro_ids values('fbmail',(public.create_professional_listing('professional',gen_random_uuid())->>'listingId')::uuid);
+select throws_ok(
+  $$select public.save_professional_listing_draft((select v from pro_ids where k='fbmail'),pg_temp.pro_data('professional','x')||jsonb_build_object('contacts',jsonb_build_object('facebook','https://evil.example/facebook.com')),0)$$,
+  'INVALID_CONTACTS','facebook contact must resolve to facebook.com/www.facebook.com, not a look-alike host'
+);
+select throws_ok(
+  $$select public.save_professional_listing_draft((select v from pro_ids where k='fbmail'),pg_temp.pro_data('professional','x')||jsonb_build_object('contacts',jsonb_build_object('email','not-an-email')),0)$$,
+  'INVALID_CONTACTS','email contact must look like an email address'
+);
+select public.save_professional_listing_draft(
+  (select v from pro_ids where k='fbmail'),
+  pg_temp.pro_data('professional','Com Facebook e e-mail')||jsonb_build_object('contacts',jsonb_build_object('website','https://example.invalid/contact','facebook','https://www.facebook.com/EvolutusApp','email','Contato@Example.INVALID')),
+  0
+);
+select is(public.get_my_professional_listing((select v from pro_ids where k='fbmail'))->'draft'->'contacts'->>'facebook','https://www.facebook.com/EvolutusApp','facebook contact persists on the draft');
+select public.set_professional_listing_editorial((select v from pro_ids where k='fbmail'),1,'submitted');
+reset role;
+select pg_temp.pro_admin();
+select public.set_professional_listing_editorial((select v from pro_ids where k='fbmail'),2,'approved','Approve synthetic facebook/email fixture');
+reset role;
+select pg_temp.set_test_user(null,true);set local role anon;
+select ok(
+  exists(select 1 from jsonb_array_elements(public.public_get_professional((select v from pro_ids where k='fbmail'))->'publicContacts') c where c->>'type'='facebook' and c->>'url'='https://www.facebook.com/EvolutusApp'),
+  'published facebook contact reaches the public projection'
+);
+select ok(
+  exists(select 1 from jsonb_array_elements(public.public_get_professional((select v from pro_ids where k='fbmail'))->'publicContacts') c where c->>'type'='email' and c->>'url'='contato@example.invalid'),
+  'published e-mail contact is stored lowercased, ready for a client-built mailto: link'
+);
+reset role;
+
 select * from finish();rollback;

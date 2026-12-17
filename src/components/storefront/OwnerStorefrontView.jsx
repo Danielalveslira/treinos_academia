@@ -30,15 +30,49 @@ export default function OwnerStorefrontView() {
     load()
   }, [])
 
+  const limits = data?.limits
+  const maxStorefronts = limits?.maxStorefronts ?? null
+  const usedStorefronts = Number(limits?.usedStorefronts ?? data?.items.length ?? 0)
+  // Distingue POR QUE "Criar vitrine" está desabilitado (carregando / limite não configurado /
+  // limite atingido / disponível) -- nunca deixa o botão só desabilitado sem explicação.
+  const creationBlockReason =
+    loading && !data
+      ? 'loading'
+      : maxStorefronts == null
+        ? 'unconfigured'
+        : usedStorefronts >= maxStorefronts
+          ? 'limit-reached'
+          : null
+  const creationBlockMessage = {
+    loading: 'Carregando limites de criação…',
+    unconfigured:
+      'Criação de vitrine temporariamente indisponível: limites comerciais ainda não foram configurados pelo suporte.',
+    'limit-reached': `Limite de ${maxStorefronts} vitrine${maxStorefronts === 1 ? '' : 's'} por proprietário atingido.`,
+  }[creationBlockReason]
+
   return (
     <Box sx={{ minWidth: 0 }}>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2, mb: 2 }}>
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2, mb: 1 }}>
         <Heading as="h2" sx={{ fontSize: 3 }}>
           {data?.items.length === 1 ? 'Minha vitrine' : 'Minhas vitrines'}
         </Heading>
-        <Button variant="primary" disabled={loading || !data?.limits?.maxStorefronts} onClick={() => setCreating(true)}>
+        <Button variant="primary" disabled={!!creationBlockReason} onClick={() => setCreating(true)}>
           Criar vitrine
         </Button>
+      </Box>
+      <Box sx={{ mb: 3 }}>
+        {creationBlockMessage ? (
+          <Text as="p" sx={{ fontSize: 1, color: 'fg.muted' }}>
+            {creationBlockMessage}
+          </Text>
+        ) : (
+          maxStorefronts != null && (
+            <Text as="p" sx={{ fontSize: 1, color: 'fg.muted' }}>
+              {usedStorefronts} de {maxStorefronts} vitrine{maxStorefronts === 1 ? '' : 's'} usada
+              {usedStorefronts === 1 ? '' : 's'}.
+            </Text>
+          )
+        )}
       </Box>
       {error && (
         <Flash variant="danger" sx={{ mb: 3 }}>

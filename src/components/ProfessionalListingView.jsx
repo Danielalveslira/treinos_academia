@@ -17,7 +17,13 @@ import {
 } from '../constants/professionalListingTaxonomy'
 import { safeExternalContact } from '../utils/professionalListing'
 
-const CONTACT_LABELS = { whatsapp: 'WhatsApp', instagram: 'Instagram', website: 'Site' }
+const CONTACT_LABELS = {
+  whatsapp: 'WhatsApp',
+  instagram: 'Instagram',
+  facebook: 'Facebook',
+  website: 'Site',
+  email: 'E-mail',
+}
 
 export function ProfessionalListingView({ listing, listingId, user, notice, onShare }) {
   const contacts = listing.publicContacts?.map(safeExternalContact).filter(Boolean) || []
@@ -87,8 +93,7 @@ export function ProfessionalListingView({ listing, listingId, user, notice, onSh
                   key={contact.type}
                   as="a"
                   href={contact.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  {...(contact.type !== 'email' && { target: '_blank', rel: 'noopener noreferrer' })}
                   leadingVisual={LinkExternalIcon}
                   block
                 >

@@ -84,6 +84,7 @@ set local role authenticated;
 insert into sf_results values('sf2',public.create_product_storefront('Second synthetic store',gen_random_uuid())::text);
 select throws_ok($$select public.save_storefront_product((select v::uuid from sf_results where k='sf2'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf2')),(select v::uuid from sf_results where k='product'),'{}')$$,'PRODUCT_NOT_FOUND','product cannot move between storefronts');
 select throws_ok($$select public.create_product_storefront('Excess storefront',gen_random_uuid())$$,'STOREFRONT_LIMIT','storefront limits enforced by owner lock');
+select is(public.list_managed_storefronts()->'limits'->>'usedStorefronts','2','used count matches the real per-owner total enforced above, not the paginated item count');
 select throws_ok($$select public.save_storefront_product((select v::uuid from sf_results where k='sf2'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf2')),null,'{"mediaId":"74200000-0000-0000-0000-000000000001"}')$$,'INVALID_STOREFRONT_MEDIA','media cannot cross storefronts even for the same owner');
 select is(public.discard_unused_storefront_media('74200000-0000-0000-0000-000000000001'),null::text,'referenced media cannot be discarded');
 select public.save_storefront_product((select v::uuid from sf_results where k='sf2'),pg_temp.sf_rev((select v::uuid from sf_results where k='sf2')),null,'{}');

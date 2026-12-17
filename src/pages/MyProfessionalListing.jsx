@@ -13,6 +13,7 @@ import { uploadStorefrontImage } from '../services/storefrontService'
 import { commercialDate } from '../utils/commercial'
 import { editorialLabels, publicationLabels, storefrontError } from '../utils/storefront'
 import { EMPTY_LISTING_DRAFT } from '../utils/professionalListing'
+import { CONTACT_NORMALIZERS } from '../utils/publicContacts'
 import ProfessionalListingForm from '../components/ProfessionalListingForm'
 import CommercialLeasePurchase from '../components/CommercialLeasePurchase'
 import CommercialOrderHistory from '../components/CommercialOrderHistory'
@@ -117,6 +118,15 @@ export default function MyProfessionalListing({ listingId }) {
     const { specialtiesText, ...draft } = form
     return {
       ...draft,
+      // Normaliza aqui (fronteira única de envio ao backend), não a cada tecla no form: o
+      // campo mantém o texto cru que a pessoa digitou (telefone, @usuário...) até o momento
+      // de salvar, quando vira a URL canônica que o backend valida.
+      contacts: Object.fromEntries(
+        Object.keys(EMPTY_LISTING_DRAFT.contacts).map((key) => [
+          key,
+          CONTACT_NORMALIZERS[key](draft.contacts?.[key] || '') || '',
+        ])
+      ),
       specialties: (specialtiesText || '')
         .split(',')
         .map((s) => s.trim())

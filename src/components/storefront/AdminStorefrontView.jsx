@@ -467,9 +467,20 @@ export default function AdminStorefrontView() {
                 ].map(([key, label]) => (
                   <FormControl key={key} sx={{ mb: 2 }}>
                     <FormControl.Label>{label}</FormControl.Label>
+                    {/* type="number" (não "text") é o que faz o Chrome NÃO tratar este campo como
+                        possível usuário/e-mail ao preencher automaticamente -- este form também tem
+                        um campo de senha (reautenticação, mais abaixo), e o heurístico de
+                        autopreenchimento de credenciais do navegador mira o campo de texto mais
+                        próximo ANTES de um password dentro do mesmo <form>, mesmo sendo claramente
+                        uma quantidade. autoComplete="off" sozinho não é suficiente nesse caso. */}
                     <TextInput
                       block
+                      type="number"
                       inputMode="numeric"
+                      min={0}
+                      step={1}
+                      name={key}
+                      autoComplete="off"
                       value={form[key] ?? ''}
                       onChange={(e) => {
                         setForm({ ...form, [key]: e.target.value })
@@ -506,9 +517,24 @@ export default function AdminStorefrontView() {
                         value={form[key] ?? ''}
                         onChange={(e) => setForm({ ...form, [key]: e.target.value })}
                       />
+                    ) : ['priceCentavos', 'displayOrder'].includes(key) ? (
+                      <TextInput
+                        block
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        step={1}
+                        name={key}
+                        autoComplete="off"
+                        maxLength={max}
+                        value={form[key] ?? ''}
+                        onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+                      />
                     ) : (
                       <TextInput
                         block
+                        name={key}
+                        autoComplete="off"
                         maxLength={max}
                         value={form[key] ?? ''}
                         onChange={(e) => setForm({ ...form, [key]: e.target.value })}
