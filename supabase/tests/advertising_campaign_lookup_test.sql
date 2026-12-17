@@ -73,7 +73,13 @@ select is(
 
 -- Resumo compacto conta o mesmo cluster 'pending'.
 select is((public.advertising_campaigns_summary((select(value#>>'{}')::uuid from lk_results where name='account_a'))->>'pending')::integer,3,'resumo conta as 3 pendencias da conta A');
+
 -- Campanha da conta B ainda não foi submetida: continua 'draft', que também é 'pending'.
+-- require_advertising_editor exige que o chamador seja dono/membro da PRÓPRIA conta B --
+-- troca de identidade obrigatória (ainda estávamos autenticados como a conta A).
+reset role;
+select pg_temp.set_test_user('78000000-0000-0000-0000-000000000002',true);
+set local role authenticated;
 select is((public.advertising_campaigns_summary((select(value#>>'{}')::uuid from lk_results where name='account_b'))->>'pending')::integer,1,'conta B conta o proprio rascunho como pendencia, nunca as pendencias da conta A');
 
 reset role;
@@ -85,6 +91,14 @@ select is(
  (select jsonb_agg(x->>'ad_id') from jsonb_array_elements(public.get_advertising_campaigns(null,null,null,'78020000-0000-0000-0000-000000000001')) x),
  jsonb_build_array('78020000-0000-0000-0000-000000000001'),
  'lookup por id do superadmin enxerga qualquer conta');
+
+-- Daqui para baixo os testes voltam a assumir o ponto de vista da própria conta A (não mais
+-- do superadmin do bloco anterior) -- sem a troca, require_advertising_editor rejeitaria a
+-- chamada antes mesmo de chegar na validação de p_status, mascarando o que estes dois
+-- casos realmente verificam.
+reset role;
+select pg_temp.set_test_user('78000000-0000-0000-0000-000000000001',true);
+set local role authenticated;
 
 -- O filtro continua recusando um bucket inexistente.
 select throws_ok(

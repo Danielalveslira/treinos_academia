@@ -206,8 +206,16 @@ export default function AdminSponsoredAds() {
 
   // Trocar de área deve posicionar o conteúdo novo logo abaixo do header fixo, nunca
   // deixar o scroll residual de uma lista longa da área anterior.
+  const prevAreaRef = useRef(area)
   useEffect(() => {
     if (typeof window.scrollTo === 'function') window.scrollTo(0, 0)
+    // Painel secundário de "Gerenciar anunciantes" é escopado a Publicidade > Anúncios --
+    // trocar de área não pode deixá-lo aberto por cima de outro conteúdo. O guard contra
+    // o valor anterior evita fechar o painel que o alias de URL legado já abriu no mount.
+    if (prevAreaRef.current !== area) {
+      setAdvertiserPanelOpen(false)
+      prevAreaRef.current = area
+    }
   }, [area])
 
   async function handleCreate(values, requestId) {
@@ -432,7 +440,7 @@ export default function AdminSponsoredAds() {
         </Box>
       )}
 
-      {advertiserPanelOpen && (
+      {advertiserPanelOpen && area === 'publicidade' && tab === 'campanhas' && (
         <Box sx={{ border: '1px solid', borderColor: 'border.default', borderRadius: 2, p: 3, mb: 3 }}>
           <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
             <Heading as="h2" sx={{ fontSize: 2, m: 0 }}>
