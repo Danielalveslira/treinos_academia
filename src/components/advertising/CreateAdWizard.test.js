@@ -27,7 +27,10 @@ const STUBS = {
   `,
   storefrontService: `
     export const uploadStorefrontImage = (id, file) => globalThis.__cawUpload(id, file)
+    export const loadStorefrontImage = (id) => globalThis.__cawLoadImage(id)
+    export const discardStorefrontImage = (id) => globalThis.__cawDiscard?.(id) || Promise.resolve()
   `,
+  AdImageEditor: `export default function AdImageEditor({ onConfirm, onCancel }) { return <><button onClick={() => onConfirm(new Blob(['webp'], {type: 'image/webp'}))}>Confirmar imagem</button><button onClick={onCancel}>Cancelar edição</button></> }`,
   StorefrontImage: `export default function StorefrontImage() { return null }`,
   CommunityAdvertisingPermissions: `export default function CommunityAdvertisingPermissions() { return null }`,
   useAuth: `export function useAuth() { return { user: { uid: globalThis.__cawUid || 'user-1' } } }`,
@@ -110,6 +113,7 @@ before(async () => {
               const item = root.findAll((n) => n.type === 'input' && n.props.type === 'file')[0]
               act(() => item.props.onChange({ target: { files: [file], value: '' } }))
             },
+            flush: () => act(() => {}),
             unmount: () => act(() => renderer.unmount()),
           }
         }
@@ -273,7 +277,10 @@ test('imagem local pendente nunca chama a rede; remover uma já enviada limpa a 
   page.setValue('Link de destino', 'https://exemplo.com.br')
 
   page.selectFile({ name: 'foto.webp', type: 'image/webp' })
-  await tick()
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  page.flush()
+  assert.match(page.text(), /Confirmar imagem/)
+  page.clickButton('Confirmar imagem')
   assert.equal(uploadCalls, 0, 'selecionar o arquivo é só prévia local, nenhuma chamada de rede ainda')
   assert.match(page.text(), /Ainda não enviada/)
 
@@ -282,6 +289,9 @@ test('imagem local pendente nunca chama a rede; remover uma já enviada limpa a 
   assert.equal(uploadCalls, 0, 'remover uma imagem ainda não enviada também não toca a rede')
 
   page.selectFile({ name: 'foto2.webp', type: 'image/webp' })
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  page.flush()
+  page.clickButton('Confirmar imagem')
   page.clickButton('Avançar')
   await tick()
   assert.equal(uploadCalls, 1, 'o envio real só acontece ao avançar, coordenado com o rascunho')
@@ -319,6 +329,42 @@ test('remover uma imagem já confirmada no servidor usa p_clear_media, não um m
   await tick()
   assert.equal(editCalls.length, 1)
   assert.equal(editCalls[0].clearMedia, true)
+  page.unmount()
+})
+
+test('falha ao salvar depois do upload mantém a prévia e reutiliza a mídia no retry', async () => {
+  globalThis.__cawUid = 'user-upload-retry'
+  globalThis.__cawCommunities = () => Promise.resolve([])
+  let uploads = 0
+  let edits = 0
+  globalThis.__cawUpload = () => { uploads++; return Promise.resolve('media-retry') }
+  globalThis.__cawEdit = () => {
+    edits++
+    return edits === 1 ? Promise.reject(new Error('TEMPORARY_FAILURE')) : Promise.resolve({ version: 3, state: 'draft' })
+  }
+  const page = mount({
+    accountId: 'acc-retry',
+    accountName: 'Marca',
+    existingDraft: {
+      ad_id: 'ad-retry', version: 2, title: 'Anúncio', description: '',
+      destination: 'https://example.invalid', media_id: null,
+      placements: [{ code: 'community_feed', context: 'community-1' }],
+      tariff: { salesEnabled: true, price: '7', minDays: 1, maxDays: 30 },
+    },
+  })
+  page.selectFile({ name: 'foto.webp', type: 'image/webp' })
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  page.flush()
+  page.clickButton('Confirmar imagem')
+  page.clickButton('Avançar')
+  await tick()
+  assert.equal(uploads, 1)
+  assert.match(page.text(), /Ainda não enviada/)
+  page.clickButton('Avançar')
+  await tick()
+  assert.equal(uploads, 1, 'a mesma mídia é reutilizada, sem upload duplicado')
+  assert.equal(edits, 2)
+  assert.match(page.text(), /Etapa 3 de 3/)
   page.unmount()
 })
 

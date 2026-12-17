@@ -2,6 +2,23 @@ import { useEffect, useState } from 'react'
 import { Box, Button, Flash, Text } from '@primer/react'
 import { RefundSourceButton } from './Refunds'
 import { commercialDate, commercialError } from '../utils/commercial'
+const cash = (value) => `${BigInt(value || 0).toLocaleString('pt-BR')} EvoCash`
+const days = (value) => `${value} ${Number(value) === 1 ? 'dia' : 'dias'}`
+const statusLabel = (order) => {
+  if (order.status === 'fulfilled') return 'Pagamento realizado'
+  if (order.status === 'reversed') return 'Estornado'
+  if (order.status === 'quoted')
+    return order.quoteExpiresAt && new Date(order.quoteExpiresAt).getTime() <= Date.now()
+      ? 'Cotação expirada' : 'Cotação pendente'
+  return 'Situação indisponível'
+}
+const GROUPS = [
+  ['Pagamento realizado', 'Contratações confirmadas · pagamentos realizados'],
+  ['Estornado', 'Estornos'],
+  ['Cotação pendente', 'Cotações pendentes'],
+  ['Cotação expirada', 'Cotações expiradas'],
+  ['Situação indisponível', 'Outros registros'],
+]
 export default function CommercialOrderHistory({ resourceId, load, revision }) {
   const [orders, setOrders] = useState([]),
     [error, setError] = useState(''),
@@ -44,19 +61,36 @@ export default function CommercialOrderHistory({ resourceId, load, revision }) {
         Histórico de contratações
       </Text>
       {error && <Flash variant="danger">{error}</Flash>}
-      {!orders.length && !busy && <Text as="p">Nenhuma contratação.</Text>}
-      {orders.map((order) => (
-        <Box key={order.id} sx={{ my: 3 }}>
-          <Text as="p">
-            {order.durationDays} dias · {order.totalCash} EvoCash · {order.status} ·{' '}
-            {commercialDate(order.createdAt)}
-            {order.periodEnd && ` · até ${commercialDate(order.periodEnd)}`}
-          </Text>
-          {['fulfilled', 'reversed'].includes(order.status) && (
-            <RefundSourceButton type="order" id={order.id} />
-          )}
-        </Box>
-      ))}
+      {!orders.length && !busy && <Text as="p">Nenhuma contratação ou cotação.</Text>}
+      {GROUPS.map(([kind, heading]) => {
+        const items = orders.filter((order) => statusLabel(order) === kind)
+        if (!items.length) return null
+        return (
+          <Box key={kind} as="section" sx={{ mt: 3 }}>
+            <Text as="h4" sx={{ fontSize: 1 }}>{heading}</Text>
+            {items.map((order) => (
+              <Box key={order.id} sx={{ my: 3, p: 2, bg: 'canvas.subtle', borderRadius: 2 }}>
+                <Text as="p" sx={{ fontWeight: 'bold' }}>{statusLabel(order)}</Text>
+                <Text as="p">{days(order.durationDays)} · {cash(order.totalCash)}</Text>
+                <Text as="p" sx={{ fontSize: 0, color: 'fg.muted' }}>Criada em {commercialDate(order.createdAt)}</Text>
+                {order.status === 'quoted' ? (
+                  <Text as="p" sx={{ fontSize: 0 }}>Cotação válida até {commercialDate(order.quoteExpiresAt)}. Nenhum EvoCash debitado.</Text>
+                ) : (
+                  <>
+                    <Text as="p">{order.status === 'reversed' ? 'Valor originalmente debitado' : 'Valor debitado'}: {cash(order.totalCash)}</Text>
+                    {order.fulfilledAt && <Text as="p">Pagamento em {commercialDate(order.fulfilledAt)}</Text>}
+                    {order.periodStart && order.periodEnd && <Text as="p">Período: {commercialDate(order.periodStart)} a {commercialDate(order.periodEnd)}</Text>}
+                    {order.status === 'reversed' && <Text as="p">EvoCash devolvidos: {cash(order.totalCash)}{order.reversedAt ? ` · ${commercialDate(order.reversedAt)}` : ''}</Text>}
+                  </>
+                )}
+                {['fulfilled', 'reversed'].includes(order.status) && (
+                  <RefundSourceButton type="order" id={order.id} />
+                )}
+              </Box>
+            ))}
+          </Box>
+        )
+      })}
       {more && (
         <Button disabled={busy} onClick={next}>
           Mais contratos

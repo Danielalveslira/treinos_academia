@@ -16,6 +16,7 @@ export default function CommercialContractPreview() {
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
   const { refresh } = useWallet()
+  const quoteExpired = Boolean(quote?.quoteExpiresAt && new Date(quote.quoteExpiresAt).getTime() <= Date.now())
   function edit(setter, value) {
     setter(value)
     setQuote(null)
@@ -85,9 +86,11 @@ export default function CommercialContractPreview() {
             <strong>{quote.totalCash} EvoCash</strong>
           </Text>
           <Text as="p">
-            Pedido: {quote.id} · {quote.status}
+            Pedido: {quote.id} · {quote.status === 'quoted'
+              ? (quoteExpired ? 'Cotação expirada' : 'Cotação pendente')
+              : quote.status === 'fulfilled' ? 'Pagamento realizado' : quote.status === 'reversed' ? 'Estornado' : 'Situação indisponível'}
           </Text>
-          {quote.status === 'quoted' ? (
+          {quote.status === 'quoted' && !quoteExpired ? (
             <>
               <Text as="p">
                 Cotação válida até {commercialDate(quote.quoteExpiresAt)}. A elegibilidade será
@@ -108,6 +111,8 @@ export default function CommercialContractPreview() {
                 Confirmar contratação
               </Button>
             </>
+          ) : quoteExpired ? (
+            <Flash variant="attention">Cotação expirada. Solicite uma nova antes de confirmar.</Flash>
           ) : (
             <Flash variant="success">
               Direito concedido. Período contratado: {commercialDate(quote.periodStart)} até{' '}

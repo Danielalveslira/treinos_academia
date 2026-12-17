@@ -3,15 +3,14 @@ import Cropper from 'react-easy-crop'
 import { Button, Flash } from '@primer/react'
 import { ModalSheet, ModalSheetFrame } from './ModalSheet'
 import { drawAvatarCrop, encodeAvatarCrop } from '../utils/avatarCrop'
-import { readImageDimensions } from '../utils/imageDimensions'
+import { useDecodedImageSource } from '../hooks/useDecodedImageSource'
 import { uploadProfileAvatar } from '../services/profileAvatarService'
 import { describeAccountAccessError } from '../utils/accountAccessErrors'
 
 const CROPPER_STYLE = { cropAreaStyle: { borderRadius: '30%' } }
-const EDITOR_MAX_DIMENSION = 1600
 
 export function ProfileAvatarEditor({ file, onCancel, onChooseAnother, onSaved }) {
-  const [source, setSource] = useState(null)
+  const { source, error: decodeError, mountedRef } = useDecodedImageSource(file)
   const [crop, setCrop] = useState({ x: 0, y: 0 })
   const [zoom, setZoom] = useState(1)
   const [rotation, setRotation] = useState(0)
@@ -20,76 +19,6 @@ export function ProfileAvatarEditor({ file, onCancel, onChooseAnother, onSaved }
   const [phase, setPhase] = useState('')
   const busyRef = useRef(false)
   const previewRef = useRef(null)
-  const mountedRef = useRef(true)
-
-  useEffect(() => {
-    mountedRef.current = true
-    let active = true
-    let url
-    let bitmap
-    async function decode() {
-      try {
-        const dimensions = await readImageDimensions(file)
-        if (!active) return
-        if (
-          !dimensions ||
-          !dimensions.width ||
-          !dimensions.height ||
-          dimensions.width * dimensions.height > 80_000_000
-        ) {
-          throw new Error('Imagem grande demais ou inválida para processar com segurança.')
-        }
-        const resize =
-          dimensions.width >= dimensions.height
-            ? { resizeWidth: Math.min(dimensions.width, EDITOR_MAX_DIMENSION) }
-            : { resizeHeight: Math.min(dimensions.height, EDITOR_MAX_DIMENSION) }
-        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image', ...resize })
-        if (!active) {
-          bitmap.close?.()
-          bitmap = null
-          return
-        }
-        if (bitmap.width * bitmap.height > EDITOR_MAX_DIMENSION * EDITOR_MAX_DIMENSION)
-          throw new Error('Imagem grande demais para processar com segurança.')
-        // The cropper image uses a bounded raster of the same decoded bitmap.
-        const preview = document.createElement('canvas')
-        preview.width = bitmap.width
-        preview.height = bitmap.height
-        let previewBlob
-        try {
-          const context = preview.getContext('2d')
-          if (!context) throw new Error('Não foi possível processar a imagem.')
-          context.drawImage(bitmap, 0, 0)
-          previewBlob = await new Promise((resolve) => preview.toBlob(resolve, 'image/png'))
-        } finally {
-          preview.width = preview.height = 0
-        }
-        if (!previewBlob) throw new Error('Não foi possível processar a imagem.')
-        url = URL.createObjectURL(previewBlob)
-        if (!active) {
-          bitmap.close?.()
-          URL.revokeObjectURL(url)
-          bitmap = null
-          url = null
-          return
-        }
-        setSource({ bitmap, url })
-      } catch (cause) {
-        bitmap?.close?.()
-        if (url) URL.revokeObjectURL(url)
-        bitmap = null
-        url = null
-        if (active) setError(cause.message || 'Não foi possível ler essa imagem.')
-      }
-    }
-    decode()
-    return () => {
-      active = false
-      mountedRef.current = false
-      bitmap?.close?.()
-      if (url) URL.revokeObjectURL(url)
-    }
-  }, [file])
 
   useEffect(() => {
     if (!source || !pixels || !previewRef.current) return
@@ -268,9 +197,9 @@ export function ProfileAvatarEditor({ file, onCancel, onChooseAnother, onSaved }
             {phase}
           </p>
         )}
-        {error && (
+        {(error || decodeError) && (
           <Flash variant="danger" role="alert">
-            {error}
+            {error || decodeError}
           </Flash>
         )}
       </ModalSheetFrame>

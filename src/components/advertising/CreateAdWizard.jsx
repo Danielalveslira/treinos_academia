@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import {
   Box,
   Button,
@@ -16,7 +16,8 @@ import {
   getAdvertisingSalesStatus,
 } from '../../services/advertisingService'
 import { listActiveCommunities } from '../../services/communitiesService'
-import { uploadStorefrontImage } from '../../services/storefrontService'
+import { discardStorefrontImage, loadStorefrontImage, uploadStorefrontImage } from '../../services/storefrontService'
+import { validateImageFile } from '../../utils/imageCompression'
 import StorefrontImage from '../StorefrontImage'
 import AdvertisingCreativePreview from './AdvertisingCreativePreview'
 import CommunityAdvertisingPermissions from '../CommunityAdvertisingPermissions'
@@ -53,6 +54,7 @@ const STEPS = ['Onde anunciar', 'Conteúdo', 'Revisar e enviar']
 const STORAGE_PREFIX = 'evolutus:ad-wizard:'
 const GENERIC_MIN_DAYS = 1
 const GENERIC_MAX_DAYS = 3650
+const AdImageEditor = lazy(() => import('./AdImageEditor'))
 
 // Isolado por usuário autenticado, conta, modo (criação vs. edição de um anúncio específico)
 // e, em edição, pelo próprio ad_id -- nunca cruza rascunhos de contas, usuários ou anúncios
@@ -149,10 +151,13 @@ export default function CreateAdWizard({
   // Uma imagem recém-selecionada ainda não enviada ao servidor: só prévia local, liberada ao
   // trocar/remover/desmontar. O envio real só acontece ao avançar da Etapa 2 (seção 5.2.2).
   const [pendingImage, setPendingImage] = useState(null)
+  const [editingFile, setEditingFile] = useState(null)
+  const [loadingImage, setLoadingImage] = useState(false)
   const [savedIndicator, setSavedIndicator] = useState(false)
   const lock = useRef(false)
   const intent = useRef(null)
   const fileInputRef = useRef(null)
+  const uploadedImage = useRef(null)
   // Uma imagem escolhida antes de uma interrupção (fechar a aba, recarregar) nunca sobrevive
   // ao sessionStorage (File não é serializável) -- mas o fato de que havia uma, sim.
   const imageLostOnResume =
@@ -190,6 +195,16 @@ export default function CreateAdWizard({
       if (pendingImage?.previewUrl) URL.revokeObjectURL(pendingImage.previewUrl)
     }
   }, [pendingImage])
+
+  useEffect(() => () => {
+    if (uploadedImage.current) discardStorefrontImage(uploadedImage.current.mediaId).catch(() => {})
+  }, [])
+
+  function discardUnlinkedUpload() {
+    if (!uploadedImage.current) return
+    discardStorefrontImage(uploadedImage.current.mediaId).catch(() => {})
+    uploadedImage.current = null
+  }
 
   useEffect(() => {
     if (submitted || mode !== 'create') return
@@ -278,12 +293,44 @@ export default function CreateAdWizard({
 
   function attachImage(file) {
     if (busy) return
-    setPendingImage({ file, previewUrl: URL.createObjectURL(file) })
+    const invalid = validateImageFile(file)
+    if (invalid) {
+      setError(invalid)
+      return
+    }
+    setError('')
+    setEditingFile(file)
+  }
+
+  async function editImage() {
+    if (pendingImage?.originalFile) {
+      setEditingFile(pendingImage.originalFile)
+      return
+    }
+    if (!values.media_id || loadingImage) return
+    setLoadingImage(true)
+    setError('')
+    try {
+      const blob = await loadStorefrontImage(values.media_id)
+      setEditingFile(new File([blob], 'anuncio.webp', { type: blob.type }))
+    } catch (cause) {
+      setError(commercialError(cause))
+    } finally {
+      setLoadingImage(false)
+    }
+  }
+
+  function confirmImage(blob) {
+    discardUnlinkedUpload()
+    const file = new File([blob], 'anuncio.webp', { type: 'image/webp' })
+    setPendingImage({ file, originalFile: editingFile, previewUrl: URL.createObjectURL(blob) })
+    setEditingFile(null)
   }
 
   async function removeImage() {
     if (lock.current) return
     if (pendingImage) {
+      discardUnlinkedUpload()
       setPendingImage(null)
       return
     }
@@ -325,9 +372,15 @@ export default function CreateAdWizard({
       }
       let media_id = values.media_id
       if (pendingImage) {
-        media_id = await uploadStorefrontImage(current.ad_id, pendingImage.file)
+        if (uploadedImage.current?.file === pendingImage.file) {
+          media_id = uploadedImage.current.mediaId
+        } else {
+          media_id = await uploadStorefrontImage(current.ad_id, pendingImage.file, { preprocessed: true })
+          uploadedImage.current = { file: pendingImage.file, mediaId: media_id }
+        }
       }
       const result = await editAdvertisingCampaign(current, { ...values, media_id }, false)
+      uploadedImage.current = null
       setDraft({ ad_id: current.ad_id, version: result.version })
       if (pendingImage) setPendingImage(null)
       setValues((v) => ({ ...v, media_id }))
@@ -554,14 +607,19 @@ export default function CreateAdWizard({
                     alt="Prévia local da imagem selecionada"
                     width={96}
                     height={96}
-                    style={{ objectFit: 'cover', borderRadius: 8 }}
+                    style={{ objectFit: 'contain', borderRadius: 8, background: '#e9ecef' }}
                   />
                 )}
                 {displayImage?.kind === 'remote' && (
                   <StorefrontImage id={displayImage.id} size={96} />
                 )}
                 <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap' }}>
-                  <Button type="button" disabled={busy} onClick={() => fileInputRef.current?.click()}>
+                  {displayImage && (
+                    <Button type="button" disabled={busy || loadingImage} onClick={editImage}>
+                      {loadingImage ? 'Carregando…' : 'Editar imagem'}
+                    </Button>
+                  )}
+                  <Button type="button" disabled={busy || loadingImage} onClick={() => fileInputRef.current?.click()}>
                     {displayImage ? 'Trocar imagem' : 'Adicionar imagem'}
                   </Button>
                   {displayImage && (
@@ -577,6 +635,11 @@ export default function CreateAdWizard({
                 </Text>
               )}
             </FormControl>
+          )}
+          {editingFile && (
+            <Suspense fallback={<Spinner aria-label="Abrindo editor de imagem" />}>
+              <AdImageEditor file={editingFile} onCancel={() => setEditingFile(null)} onConfirm={confirmImage} />
+            </Suspense>
           )}
           <Box sx={{ my: 3 }}>
             <AdvertisingCreativePreview
