@@ -1,6 +1,41 @@
 import { useEffect, useRef, useState } from 'react'
 import { readImageDimensions } from '../utils/imageDimensions'
 
+// createImageBitmap(Blob) depende de um serviço de decodificação que falta em alguns
+// navegadores restritos (confirmado em chromium-headless-shell, usado nos testes de CI; o
+// mesmo pode faltar em WebViews embutidas) -- mas decodificar via <img> e rasterizar num
+// canvas sempre funciona, pois aí já são pixels, não bytes crus a decodificar. canvas serve
+// tal e qual um ImageBitmap para tudo que este arquivo e os editores fazem depois
+// (drawImage, width/height; close() é opcional em ambos).
+async function decodeToBitmap(file, width, height) {
+  try {
+    return await createImageBitmap(file, {
+      imageOrientation: 'from-image',
+      resizeWidth: width,
+      resizeHeight: height,
+    })
+  } catch (cause) {
+    const url = URL.createObjectURL(file)
+    try {
+      const img = new Image()
+      await new Promise((resolve, reject) => {
+        img.onload = resolve
+        img.onerror = () => reject(cause)
+        img.src = url
+      })
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const context = canvas.getContext('2d')
+      if (!context) throw cause
+      context.drawImage(img, 0, 0, width, height)
+      return canvas
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  }
+}
+
 // Decodifica um File/Blob selecionado para um ImageBitmap + uma URL de prévia, com os
 // mesmos limites de segurança em ambos os editores de imagem (avatar e anúncio): rejeita
 // dimensões/área absurdas antes de decodificar, nunca mantém o bitmap/URL além da vida do
@@ -31,11 +66,10 @@ export function useDecodedImageSource(file, { maxDimension = 1600, maxMegapixels
         ) {
           throw new Error('Imagem grande demais ou inválida para processar com segurança.')
         }
-        const resize =
-          dimensions.width >= dimensions.height
-            ? { resizeWidth: Math.min(dimensions.width, maxDimension) }
-            : { resizeHeight: Math.min(dimensions.height, maxDimension) }
-        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image', ...resize })
+        const scale = Math.min(1, maxDimension / Math.max(dimensions.width, dimensions.height))
+        const targetWidth = Math.max(1, Math.round(dimensions.width * scale))
+        const targetHeight = Math.max(1, Math.round(dimensions.height * scale))
+        bitmap = await decodeToBitmap(file, targetWidth, targetHeight)
         if (!active) {
           bitmap.close?.()
           bitmap = null

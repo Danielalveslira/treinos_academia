@@ -209,6 +209,16 @@ const server = createServer(async (req, res) => {
 })
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const origin = `http://127.0.0.1:${server.address().port}`
+const uploadPath = join(dir, 'fake-ad-image.png')
+// AdImageEditor decodifica o arquivo de verdade no navegador (useDecodedImageSource), então
+// precisa de um PNG 1x1 válido de verdade, não só um cabeçalho.
+await writeFile(
+  uploadPath,
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64'
+  )
+)
 
 let browser
 try {
@@ -377,14 +387,14 @@ try {
     await feedPreview.locator('.sponsored-ad-card').waitFor()
     assert.equal(await feedPreview.locator('.sponsored-ad-banner').count(), 0)
     await feedPreview.getByText('Descrição exibida no feed').waitFor()
-    // A imagem (opcional) passa pelo AdImageEditor, que decodifica o arquivo de verdade no
-    // navegador (createImageBitmap) -- sem suporte em chromium-headless-shell (o <img> decodifica
-    // normalmente; só o ImageDecoder usado por createImageBitmap falta nesse build headless).
-    // Esse caminho, com o editor mockado, já é coberto por CreateAdWizard.test.js (mesmo padrão
-    // do ProfileAvatarEditor, que também nunca decodificou uma imagem real neste smoke).
+    await page.locator('input[type=file]').setInputFiles(uploadPath)
+    await page.getByRole('button', { name: 'Confirmar imagem', exact: true }).click()
+    await page.getByText('Prévia da imagem no feed', { exact: true }).waitFor({ state: 'detached' })
+    assert.equal(await page.evaluate(() => window.__adsCalls.some((c) => c.name === 'upload_storefront_image')), false)
     await page.getByRole('button', { name: 'Avançar', exact: true }).click()
     await page.getByLabel('Quantidade de dias').fill('5')
     await page.getByText('Total estimado: 35 EvoCash', { exact: true }).waitFor()
+    assert.equal(await page.evaluate(() => window.__adsCalls.some((c) => c.name === 'upload_storefront_image')), true)
     await page.getByRole('button', { name: 'Enviar para aprovação', exact: true }).click()
     await page.getByText('Status atual: Em análise.', { exact: false }).waitFor()
     assert.equal(
